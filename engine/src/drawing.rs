@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn merkle_shapes() {
         let seeds: [Hash; 5] = core::array::from_fn(|i| [i as u8 + 1; 32]);
-        let root = |n: usize| merkle_root(&mut seeds.clone()[..n]);
+        let root = |n: usize| merkle_root(&mut seeds.to_vec()[..n]);
         let leaf = |i: usize| sha256(&[&[0], &seeds[i]]);
         let node = |l: Hash, r: Hash| sha256(&[&[1], &l, &r]);
 
