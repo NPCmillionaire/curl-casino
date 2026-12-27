@@ -4,3 +4,4 @@
 
 pub mod fair;
 pub mod money;
+pub mod slot1;
