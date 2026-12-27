@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod baccarat;
 pub mod fair;
 pub mod money;
 pub mod slot1;
