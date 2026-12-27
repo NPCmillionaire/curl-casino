@@ -1,7 +1,7 @@
 //! 10M-spin simulations: the return players actually get must match the design.
 
 use engine::fair::{outcome, Stream};
-use engine::slot1;
+use engine::{slot1, slot2};
 
 const SPINS: u64 = 10_000_000;
 
@@ -36,4 +36,13 @@ fn slot1_simulated_rtp() {
     assert!((s.rtp - 0.95987).abs() < 0.005, "rtp {}", s.rtp);
     assert!((s.hit_rate - 0.2562).abs() < 0.001, "hits {}", s.hit_rate);
     assert!((s.std_dev - 4.664).abs() < 0.1, "sd {}", s.std_dev);
+}
+
+#[test]
+fn slot2_simulated_rtp() {
+    let s = simulate(|stream| slot2::spin(stream, |_| {}));
+    println!("slot2 rtp {} hits {} sd {}", s.rtp, s.hit_rate, s.std_dev);
+    assert!((s.rtp - 0.960).abs() < 0.012, "rtp {}", s.rtp);
+    assert!((0.40..0.43).contains(&s.hit_rate), "hits {}", s.hit_rate);
+    assert!(s.std_dev > 2.0 * 4.664, "sd {}", s.std_dev); // clearly wilder than slot 1
 }
