@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod baccarat;
+pub mod drawing;
 pub mod fair;
 pub mod money;
 pub mod slot1;
