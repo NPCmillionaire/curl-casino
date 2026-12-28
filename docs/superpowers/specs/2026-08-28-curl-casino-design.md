@@ -3,6 +3,7 @@
 **Date:** 2026-08-28
 **Status:** Approved for planning
 **Target:** Beta on Solana devnet
+**Build order (2026-12-28):** `engine` (done), `tui` with local play chips, `program`, `service`, then connect `tui` to `service`. See `2026-12-28-playable-client-design.md`.
 
 ## 1. Overview
 
@@ -229,27 +230,26 @@ Starting reel strip, 32 stops, identical across all three reels:
 | `▲` bell | 6 |
 | `■` blank | 10 |
 
-Starting paytable (per 1 unit bet):
+Paytable (total return per 1 unit bet; only the highest matching row pays):
 
 | Combination | Pays |
 |---|---|
-| `7 7 7` | 2500 |
-| `$ $ $` | 200 |
-| `◆ ◆ ◆` | 100 |
-| `★ ★ ★` | 50 |
+| `7 7 7` | 300 |
+| `$ $ $` | 150 |
+| `◆ ◆ ◆` | 75 |
+| `★ ★ ★` | 25 |
 | `● ● ●` | 25 |
 | `▲ ▲ ▲` | 20 |
-| `■ ■ ■` | 5 |
-| `● ●` (reels 1–2) | 3 |
+| `■ ■ ■` | 6 |
+| `● ●` (reels 1–2) | 4 |
+| `▲ ▲` (reels 1–2) | 2 |
 | `●` (reel 1) | 1 |
 
-Hand-computed RTP for these values is ≈96.4%, with a hit frequency of ≈20%
-(1 spin in 5).
+Exact RTP is 95.99% with a hit frequency of 25.6% (about 1 spin in 4), counted
+over all 32,768 stop combinations in `engine/src/slot1.rs`.
 
-**These numbers are a tuning seed, not final.** Both figures get tuned in
-simulation against targets of **96.0% RTP** and a hit frequency nearer **1 in
-4**, which suits the "grinder" role this machine plays. Reaching a higher hit
-frequency will likely require additional low-value combinations.
+*Updated 2026-12-28: this replaces the August starting table, which was stated
+as ≈96.4% but actually returned 99.24%.*
 
 ### 6.3 Slot machine 2 — 5-reel cascading
 
