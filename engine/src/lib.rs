@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod baccarat;
+pub mod coinflip;
+pub mod dice;
 pub mod drawing;
 pub mod fair;
 pub mod money;
