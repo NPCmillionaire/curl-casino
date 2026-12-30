@@ -174,11 +174,13 @@ change_bet() {
 refill() {
     if ! fetch -X POST "$url/v1/refill"; then
         prompt "Connection lost. Try again."
-    elif [ "$code" = 200 ]; then
-        prompt "You have $(field balance) chips"
-    else
-        prompt "$body"
+        return
     fi
+    case $code in
+        200) prompt "You have $(field balance) chips" ;;
+        4??) prompt "$body" ;;
+        *) prompt 'The casino had a problem. Try again.' ;;
+    esac
 }
 
 quit() {

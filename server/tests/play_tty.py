@@ -328,6 +328,16 @@ def test_too_poor():
         t.quit()
 
 
+def test_refill_hides_proxy_errors():
+    with Casino() as c:
+        path, _ = fake_curl(c, 'case "$*" in *refill*) printf "<html>\\n502"; exit;; esac\nexec ' + shutil.which("curl") + ' "$@"')
+        t = Terminal(c, "/slots", PATH=path)
+        t.ready()
+        t.send("r")
+        assert "<html>" not in t.expect("The casino had a problem.")
+        t.quit()
+
+
 def test_ctrl_c():
     with Casino() as c:
         for during_animation in [True, False]:
