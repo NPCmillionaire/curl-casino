@@ -2,4 +2,5 @@
 #![forbid(unsafe_code)]
 
 pub mod games;
+pub mod render;
 pub mod store;
