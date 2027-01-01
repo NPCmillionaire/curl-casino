@@ -18,8 +18,17 @@ fn seconds(name: &str, default: &str) -> Result<u64, String> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), String> {
+fn main() -> Result<(), String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        // Database calls wait for one lock, so more threads would only queue.
+        .max_blocking_threads(16)
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), String> {
     let addr = setting("CASINO_ADDR", "127.0.0.1:7777");
     let db = setting("CASINO_DB", "casino.db");
     let url = setting("CASINO_URL", "http://127.0.0.1:7777");

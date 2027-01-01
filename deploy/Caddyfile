@@ -1,0 +1,28 @@
+# curl.casino, for the shared Caddyfile on the VPS.
+(curl_casino) {
+	reverse_proxy curl-casino:8000 {
+		header_up X-Forwarded-For {client_ip}
+		flush_interval -1
+	}
+}
+curl.casino {
+	import curl_casino
+}
+www.curl.casino {
+	redir https://curl.casino{uri} 301
+}
+# `curl curl.casino` uses plain HTTP and does not follow redirects, so the lobby
+# answers there too. Scripts and logins never do: they only get the redirect.
+http://curl.casino {
+	@lobby {
+		method GET
+		path /
+		not header Accept *text/html*
+	}
+	handle @lobby {
+		import curl_casino
+	}
+	handle {
+		redir https://curl.casino{uri} 301
+	}
+}

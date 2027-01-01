@@ -436,3 +436,27 @@ async fn crash_errors() {
         assert_eq!(c.get(path, "").await.status(), 404, "{path}");
     }
 }
+
+#[tokio::test]
+async fn watching_is_capped_per_player() {
+    let c = casino().await;
+    let (token, other) = (c.guest().await, c.guest().await);
+    let path = "/v1/crash/watch?style=mono";
+    let mut open = Vec::new();
+    for _ in 0..5 {
+        let watch = c.get(path, &token).await;
+        assert_eq!(watch.status(), 200);
+        open.push(watch);
+    }
+    assert_eq!(c.get(path, &token).await.status(), 429);
+    assert_eq!(c.get(path, &other).await.status(), 200);
+    // Closing one makes room, once the server notices.
+    open.pop();
+    for _ in 0..20 {
+        if c.get(path, &token).await.status() == 200 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a closed stream still counts");
+}
