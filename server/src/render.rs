@@ -335,6 +335,7 @@ pub fn lobby_text(lobby: &Lobby, url: &str) -> String {
 
   Play     curl -fsSL {url}/play | sh
   Games    slots coinflip dice baccarat crash
+  Help     curl {url}/how-to-play
 
 "
     );
@@ -367,7 +368,13 @@ pub fn lobby_text(lobby: &Lobby, url: &str) -> String {
 }
 
 pub fn lobby_html(lobby: &Lobby, url: &str) -> String {
-    let text = lobby_text(lobby, url)
+    let text = lobby_text(lobby, url) + "\n  Paste the Play line into a terminal.\n";
+    page("Curl Casino", &text)
+}
+
+/// Plain text as a web page, with links to the others.
+pub fn page(title: &str, text: &str) -> String {
+    let text = text
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
@@ -376,14 +383,15 @@ pub fn lobby_html(lobby: &Lobby, url: &str) -> String {
 <html lang=\"en\">
 <meta charset=\"utf-8\">
 <meta name=\"viewport\" content=\"width=device-width\">
-<title>Curl Casino</title>
+<title>{title}</title>
 <style>
 body {{ background: #111; color: #ddd; margin: 2rem 1rem; }}
 pre {{ font: 1rem/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }}
+a {{ color: inherit; }}
 </style>
-<pre>{text}
-  Paste the Play line into a terminal.
-</pre>
+<pre>
+  <a href=\"/\">home</a>   <a href=\"/how-to-play\">how to play</a>   <a href=\"/fair-play\">fair play</a>
+{text}</pre>
 </html>
 "
     )

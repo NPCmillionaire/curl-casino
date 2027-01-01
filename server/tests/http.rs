@@ -436,3 +436,50 @@ async fn crash_errors() {
         assert_eq!(c.get(path, "").await.status(), 404, "{path}");
     }
 }
+
+#[tokio::test]
+async fn watching_is_capped_per_player() {
+    let c = casino().await;
+    let (token, other) = (c.guest().await, c.guest().await);
+    let path = "/v1/crash/watch?style=mono";
+    let mut open = Vec::new();
+    for _ in 0..5 {
+        let watch = c.get(path, &token).await;
+        assert_eq!(watch.status(), 200);
+        open.push(watch);
+    }
+    assert_eq!(c.get(path, &token).await.status(), 429);
+    assert_eq!(c.get(path, &other).await.status(), 200);
+    // Closing one makes room, once the server notices.
+    open.pop();
+    for _ in 0..20 {
+        if c.get(path, &token).await.status() == 200 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a closed stream still counts");
+}
+
+#[tokio::test]
+async fn help_pages_are_text_for_curl_and_html_for_browsers() {
+    let c = casino().await;
+    let http = reqwest::Client::new();
+    for (path, words) in [("/how-to-play", "HOW TO PLAY"), ("/fair-play", "FAIR PLAY")] {
+        for (accept, kind) in [("*/*", "text/plain"), ("text/html,*/*", "text/html")] {
+            let page = http
+                .get(format!("{}{path}", c.url))
+                .header("accept", accept)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(page.status(), 200, "{path}");
+            let found = page.headers()["content-type"].to_str().unwrap().to_owned();
+            assert!(found.starts_with(kind), "{path} {found}");
+            let body = page.text().await.unwrap();
+            assert!(body.contains(words) && body.contains(&c.url), "{path}");
+            assert!(!body.contains("@URL@"), "{path}");
+            assert_eq!(body.contains("href=\"/how-to-play\""), kind == "text/html");
+        }
+    }
+}

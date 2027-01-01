@@ -1,0 +1,23 @@
+# A local copy for editing: `docker compose up -d`, then http://localhost:7777
+# The live site uses deploy/compose.yaml instead.
+name: curl-casino-dev
+services:
+  casino:
+    image: rust:1-slim-bookworm
+    command: sh deploy/dev.sh
+    working_dir: /src
+    environment:
+      CASINO_ADDR: 0.0.0.0:7777
+      CASINO_DB: /data/casino.db
+      CASINO_URL: http://localhost:7777
+      CARGO_TARGET_DIR: /build
+    ports: ["127.0.0.1:7777:7777"]
+    volumes:
+      - .:/src:ro
+      - build:/build
+      - cargo:/usr/local/cargo/registry
+      - data:/data
+volumes:
+  build:
+  cargo:
+  data:

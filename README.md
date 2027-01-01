@@ -1,6 +1,6 @@
 # Curl Casino
 
-A casino you play from a terminal. Slots, coinflip, dice, baccarat and crash
+A casino you play from a terminal, live at [curl.casino](https://curl.casino). Slots, coinflip, dice, baccarat and crash
 need nothing but `curl`. Play chips only: they cannot be bought, sold or cashed out.
 
 ## Play it locally
@@ -19,6 +19,14 @@ Each game also has its own address: `/slots`, `/coinflip`, `/dice`,
 You start with 1,000 chips. Bets are 10 to 500. Below 10 chips, press `r` to go
 back to 1,000, once an hour. When you quit, you can save your login to
 `~/.config/curl-casino/token` and keep your chips.
+
+## Edit it in Docker
+
+    docker compose up -d
+
+Open http://localhost:7777. Saving a file rebuilds the server; refresh to see it.
+Errors are in `docker compose logs`. The help pages are text files in
+`server/src/pages`. `docker compose down` stops it and keeps its chips.
 
 ## Crash
 
@@ -49,6 +57,21 @@ casino.example.com {
     }
 }
 ```
+
+## Deploy
+
+curl.casino runs as one container behind a shared Caddy. On the server,
+`/srv/sites/curl-casino` holds `compose.yaml` (from `deploy/`), the source in
+`app/` and the database in `data/`, which belongs to user 10001. Caddy joins the
+`site_curl-casino` network and has the blocks in `deploy/Caddyfile`.
+
+To update it, from a clean checkout:
+
+    git archive HEAD Cargo.toml Cargo.lock engine server Dockerfile .dockerignore |
+        ssh vps 'sudo tar -x --no-same-owner -C /srv/sites/curl-casino/app'
+    ssh vps 'cd /srv/sites/curl-casino && sudo docker compose build && sudo docker compose up -d'
+
+Players are interrupted for a second or two, and open crash bets are refunded.
 
 ## Check a result
 

@@ -1,0 +1,22 @@
+
+  FAIR PLAY
+
+  You can check that no result was changed after you bet.
+
+  1. Every result shows "next" and the start of a hash. It is the SHA-256
+     of a secret the casino has already picked for your next bet.
+  2. Your terminal adds a random value of its own to that bet.
+  3. The secret and your value together decide the result.
+  4. After the bet, look up its round number to see the secret:
+
+       curl @URL@/round/1
+
+  Hash the secret. If it matches what you were shown, it was not changed.
+
+  Crash works the same way, with one secret for the whole table and a
+  value from every player. Its rounds are at:
+
+       curl @URL@/crash/round/1
+
+  Play chips only. They cannot be bought, sold or cashed out.
+

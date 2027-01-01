@@ -21,9 +21,25 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("play.sh");
+/// Path, title and text. `@URL@` becomes the casino's address.
+const PAGES: [(&str, &str, &str); 2] = [
+    (
+        "/how-to-play",
+        "How to play - Curl Casino",
+        include_str!("pages/how-to-play.txt"),
+    ),
+    (
+        "/fair-play",
+        "Fair play - Curl Casino",
+        include_str!("pages/fair-play.txt"),
+    ),
+];
 const GUESTS_PER_HOUR: u32 = 10;
 const PLAYS_PER_MINUTE: u32 = 120;
 const WATCHES_PER_MINUTE: u32 = 30;
+/// Streams open at once, for one player and for everyone.
+const PLAYER_WATCHES: usize = 5;
+const ALL_WATCHES: usize = 500;
 const CRASH_TICK: Duration = Duration::from_millis(50);
 const WATCH_FRAME: Duration = Duration::from_millis(100);
 /// An unchanged frame is sent again this often, which also finds dead connections.
@@ -50,6 +66,8 @@ struct Casino {
     plays: Mutex<Limiter>,
     cash_outs: Mutex<Limiter>,
     watches: Mutex<Limiter>,
+    /// The player behind each open stream.
+    watching: Mutex<Vec<i64>>,
     config: Config,
 }
 
@@ -91,6 +109,18 @@ pub fn app(mut store: Store, config: Config) -> Result<Router, Error> {
         let script = SCRIPT.replace("@URL@", &config.url).replace("@GAME@", game);
         router = router.route(path, get(move || async move { text(script) }));
     }
+    for (path, title, page) in PAGES {
+        let words = page.replace("@URL@", &config.url);
+        let html = render::page(title, &words);
+        let answer = move |headers: HeaderMap| async move {
+            if wants_html(&headers) {
+                (no_store(), Html(html)).into_response()
+            } else {
+                text(words)
+            }
+        };
+        router = router.route(path, get(answer));
+    }
     let casino = Arc::new(Casino {
         store: Mutex::new(store),
         crash: Mutex::new(table),
@@ -99,6 +129,7 @@ pub fn app(mut store: Store, config: Config) -> Result<Router, Error> {
         plays: Mutex::new(Limiter::new(PLAYS_PER_MINUTE, 60)),
         cash_outs: Mutex::new(Limiter::new(PLAYS_PER_MINUTE, 60)),
         watches: Mutex::new(Limiter::new(WATCHES_PER_MINUTE, 60)),
+        watching: Mutex::new(Vec::new()),
         config,
     });
     tokio::spawn(run_crash(Arc::downgrade(&casino)));
@@ -141,14 +172,18 @@ pub fn valid_url(url: &str) -> bool {
     })
 }
 
+/// Browsers ask for HTML. curl does not.
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"))
+}
+
 async fn lobby(State(casino): Shared, headers: HeaderMap) -> Result<Response, Refusal> {
     let url = casino.config.url.clone();
     let lobby = with_store(&casino, |store| store.lobby(now())).await?;
-    let browser = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("text/html"));
-    Ok(if browser {
+    Ok(if wants_html(&headers) {
         (no_store(), Html(render::lobby_html(&lobby, &url))).into_response()
     } else {
         text(render::lobby_text(&lobby, &url))
@@ -305,6 +340,36 @@ struct WatchQuery {
     style: String,
 }
 
+/// An open stream. It stops counting when the connection closes.
+struct Watching {
+    casino: Arc<Casino>,
+    account: i64,
+}
+
+impl Watching {
+    fn open(casino: &Arc<Casino>, account: i64) -> Option<Watching> {
+        let mut open = lock(&casino.watching);
+        let mine = open.iter().filter(|id| **id == account).count();
+        if mine >= PLAYER_WATCHES || open.len() >= ALL_WATCHES {
+            return None;
+        }
+        open.push(account);
+        Some(Watching {
+            casino: casino.clone(),
+            account,
+        })
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let mut open = lock(&self.casino.watching);
+        if let Some(at) = open.iter().position(|id| *id == self.account) {
+            open.swap_remove(at);
+        }
+    }
+}
+
 /// The round as one player sees it, redrawn whenever it changes.
 async fn crash_watch(
     State(casino): Shared,
@@ -314,25 +379,27 @@ async fn crash_watch(
     let Query(query) = query.map_err(|_| bad(BAD_STYLE))?;
     let style = style(&query.style)?;
     let account = limited(&casino, &casino.watches, &token(&headers)).await?;
+    let watching = Watching::open(&casino, account.id).ok_or_else(|| {
+        let message = "Crash is open in too many places.".into();
+        Refusal(StatusCode::TOO_MANY_REQUESTS, message)
+    })?;
     let opened = Instant::now();
-    let first = (String::new(), opened);
-    let stream = futures_util::stream::unfold(first, move |(shown, mut sent)| {
-        let casino = casino.clone();
-        async move {
-            while opened.elapsed() < WATCH_LONGEST {
-                let view = lock(&casino.crash).view(casino.clock(), Some(account.id));
-                let frame = render::crash_frame(&view, style);
-                if frame != shown || sent.elapsed() >= WATCH_REPEAT {
-                    sent = Instant::now();
-                    return Some((
-                        Ok::<_, Infallible>(Bytes::from(frame.clone())),
-                        (frame, sent),
-                    ));
-                }
-                tokio::time::sleep(WATCH_FRAME).await;
+    let first = (String::new(), opened, watching);
+    let stream = futures_util::stream::unfold(first, move |(shown, sent, watching)| async move {
+        while opened.elapsed() < WATCH_LONGEST {
+            let casino = &watching.casino;
+            let view = lock(&casino.crash).view(casino.clock(), Some(account.id));
+            let frame = render::crash_frame(&view, style);
+            if frame != shown || sent.elapsed() >= WATCH_REPEAT {
+                let bytes = Bytes::from(frame.clone());
+                return Some((
+                    Ok::<_, Infallible>(bytes),
+                    (frame, Instant::now(), watching),
+                ));
             }
-            None
+            tokio::time::sleep(WATCH_FRAME).await;
         }
+        None
     });
     Ok(text(Body::from_stream(stream)))
 }
