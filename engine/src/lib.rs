@@ -4,6 +4,7 @@
 
 pub mod baccarat;
 pub mod coinflip;
+pub mod crash;
 pub mod dice;
 pub mod drawing;
 pub mod fair;
