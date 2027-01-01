@@ -49,7 +49,7 @@ through curl. SSH is not being built.
 | `curl -fsSL <domain>/install.sh \| sh` | Installs `curl-casino` |
 | `curl-casino` | Full app: lobby, tables, slots |
 | `curl -fsSL <domain>/play \| sh` | Menu of the curl games, with no install |
-| `curl -fsSL <domain>/slots \| sh` | Straight to one game; also `/coinflip`, `/dice`, `/baccarat` |
+| `curl -fsSL <domain>/slots \| sh` | Straight to one game; also `/coinflip`, `/dice`, `/baccarat`, `/crash` |
 
 The domain is one server setting; it still has to be chosen.
 
@@ -76,19 +76,24 @@ Payouts are total return, rounded down to whole chips.
 
 Rounding costs most on small bets: a winning 10-chip coinflip returns 19.
 
-### Crash (proposed, not approved, not in stage 1)
-Everyone shares one round. A multiplier climbs from 1.00x until it crashes;
-cash out first to keep `bet x multiplier`.
+### Crash (curl and app, no seat limit)
+Approved by Cam, 2026-12-31. Everyone shares one round. A multiplier climbs from
+1.00x until it crashes; cash out first to keep `bet x multiplier`.
 
-- **Round:** 10 seconds of betting, then the climb at `e^(0.06t)` (2x after
-  about 12 seconds, 10x after about 38), then a 5-second pause.
+- **Round:** the first bet opens 10 seconds of betting, as at the other tables.
+  Then the climb at `e^(0.06t)` (2x after about 12 seconds, 10x after about 38),
+  then a 5-second pause. One bet per player per round.
 - **Crash point:** draw `r` in `0..2^32` from the round's seed. The point in
   hundredths is `floor(97 * 2^32 / (2^32 - r))`, capped at 100x. Below 1.01x
-  is an instant crash. Any cash-out target returns about 97%.
-- **Fairness:** as for tables in section 8. The point is fixed before the climb
-  and its seed is revealed after the crash.
+  is an instant crash. Any cash-out target returns 97%. Anyone still in at 100x
+  is paid 100x.
+- **Fairness:** as for tables in section 8, with the round number as `nonce` and
+  players in the order they bet. The point is fixed before the climb and its
+  seed is revealed after the crash, at `/crash/round/<id>`.
 - **Cash out:** the server's clock decides, using when the request arrives.
   An automatic cash-out set with the bet protects players on slow connections.
+  Leaving does not cancel a bet.
+- **Restart mid-round:** bets not yet cashed out are refunded.
 - **Over curl:** the script streams the shared round in the background while
   reading keys, and sends the cash-out as a second request.
 
@@ -245,6 +250,7 @@ characters on the server *and* in the app.
 Each stage is playable.
 
 1. **Slots and quick games by curl:** server, accounts, `/play`, lobby snapshot.
+   Crash over curl follows as 1b.
 2. **App and blackjack:** installer, lobby, shared table, chat, reconnect, and
    slots in the app.
 3. **Roulette and baccarat.**
