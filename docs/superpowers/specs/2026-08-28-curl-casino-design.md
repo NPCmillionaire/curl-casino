@@ -2,6 +2,8 @@
 
 **Date:** 2026-08-28
 **Status:** Approved for planning
+**Update 2026-12-30:** the build order and client/server architecture are replaced
+by the approved [multiplayer design](2026-12-30-curl-casino-multiplayer-design.md).
 **Target:** Beta on Solana devnet
 **Build order (2026-12-28):** `engine` (done), `tui` with local play chips, `program`, `service`, then connect `tui` to `service`. See `2026-12-28-playable-client-design.md`.
 

@@ -42,6 +42,24 @@ The highest matching row pays, and only that row.
 | `▲ ▲` on reels 1 and 2 | 200 |
 | `●` on reel 1 | 100 |
 
+## Coinflip
+
+Draw one number in `0..2`: 0 is heads, 1 is tails. A correct pick pays 196.
+
+## Dice
+
+Draw two numbers in `0..6` and add 1 to each. A bet on a total under 7 or over
+7 pays 230. A bet on exactly 7 pays 580.
+
+## Crash
+
+Take the next 32-bit value `r`. The crash point in hundredths is
+`floor(97 * 2^32 / (2^32 - r))`, at least 100 and at most 10000. Cashing out at
+or below the point pays the multiplier. A point of 100 crashes at once.
+
+Everyone shares the round, so its `client_seed` is the SHA-256 of all players'
+32-byte values joined in the order they bet, and `nonce` is the round number.
+
 ## Other games
 
 - **Slot 2:** `src/slot2.rs`. Symbols are drawn reel by reel, top to bottom.
@@ -54,5 +72,5 @@ The highest matching row pays, and only that row.
 
 ## Checking your own implementation
 
-`tests/golden.txt` has 20 results each for slot 1, slot 2 and baccarat, one per
-line: `game seed_hex client_seed_hex nonce result`.
+`tests/golden.txt` has 20 results each for slot 1, slot 2, baccarat, coinflip,
+dice and crash, one per line: `game seed_hex client_seed_hex nonce result`.

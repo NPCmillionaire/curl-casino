@@ -2,8 +2,9 @@
 //! Regenerate with `UPDATE_GOLDEN=1 cargo test -p engine --test golden`.
 
 use engine::baccarat::{self, Winner};
+use engine::coinflip::{self, Side};
 use engine::fair::{outcome, Hash, Stream};
-use engine::{slot1, slot2};
+use engine::{crash, dice, slot1, slot2};
 use std::fmt::Write;
 
 type Game = (&'static str, fn(&mut Stream) -> String);
@@ -41,13 +42,27 @@ fn baccarat_line(s: &mut Stream) -> String {
     format!("player={player} banker={banker} winner={winner}")
 }
 
+fn coinflip_line(s: &mut Stream) -> String {
+    match coinflip::flip(s) {
+        Side::Heads => "heads".into(),
+        Side::Tails => "tails".into(),
+    }
+}
+
+fn dice_line(s: &mut Stream) -> String {
+    format!("dice={}", join(dice::roll(s)))
+}
+
 #[test]
 fn golden_vectors() {
     let seed: Hash = std::array::from_fn(|i| i as u8);
-    let games: [Game; 3] = [
+    let games: [Game; 6] = [
         ("slot1", slot1_line),
         ("slot2", slot2_line),
         ("baccarat", baccarat_line),
+        ("coinflip", coinflip_line),
+        ("dice", dice_line),
+        ("crash", |s| format!("point={}", crash::point(s))),
     ];
     let mut actual = String::new();
     for (game, line) in games {

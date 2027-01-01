@@ -1,7 +1,7 @@
 # Playable client — Design
 
 **Date:** 2026-12-28
-**Status:** Awaiting Cam's approval
+**Status:** Replaced 2026-12-30 by the [multiplayer design](2026-12-30-curl-casino-multiplayer-design.md); screens and `verify` carry over
 **Builds on:** `2026-08-28-curl-casino-design.md` (Rust, Solana devnet, installed TUI: all unchanged)
 
 ## Intent
