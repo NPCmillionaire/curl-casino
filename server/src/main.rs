@@ -1,4 +1,5 @@
 use server::crash::{Timing, GROWTH};
+use server::render;
 use server::store::Store;
 use server::web::{app, valid_url, Config};
 use std::net::SocketAddr;
@@ -55,7 +56,7 @@ async fn run() -> Result<(), String> {
     let config = Config {
         url,
         trust_proxy,
-        frame_ms: 80,
+        frame_ms: render::FRAME_MS,
         crash,
     };
     let service = app(store, config)

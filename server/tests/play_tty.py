@@ -210,6 +210,23 @@ def test_every_game_from_the_menu():
         assert picks == ["", "heads", "tails", "under", "seven", "over", "player", "banker", "tie"], picks
 
 
+def test_switching_slot_machines():
+    with Casino() as c:
+        t = Terminal(c, "/slots")
+        t.expect("[3] fortune")
+        t.ready()
+        for n, (key, name) in enumerate([("2", "buffalo"), ("3", "fortune"), ("1", "slots")], 1):
+            t.send(key)
+            t.expect(f"CURL CASINO  {name}")
+            t.ready()
+            t.send(" ")
+            t.expect(f"round {n} ")
+            t.ready()
+        t.quit()
+        assert [r[0] for r in c.sql("SELECT game FROM rounds ORDER BY id")] == [
+            "buffalo", "fortune", "slots"]
+
+
 def test_space_repeats_and_bet_changes():
     with Casino() as c:
         t = Terminal(c, "/coinflip")

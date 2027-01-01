@@ -1,24 +1,18 @@
 //! Turns settled rounds and the lobby into text for a terminal.
 
+mod canvas;
 mod crash;
+mod games;
+mod machines;
 
 pub use crash::{crash_frame, crash_round_text};
 
 use crate::games::{Outcome, Play};
 use crate::store::{hex, Lobby, Round};
-use engine::baccarat::{self, Hand, Winner};
 use engine::coinflip::Side;
 use engine::fair::prev_seed;
-use engine::slot1::{Spin, Symbol, STRIP};
-
-const FRAMES: usize = 15;
-const LAST: usize = FRAMES - 1;
-/// The frame on which each reel stops.
-const REEL_STOPS: [usize; 3] = [6, 10, LAST];
-/// The frame on which each die stops.
-const DIE_STOPS: [usize; 2] = [8, LAST];
-/// The frame on which each card is turned over, player's cards first.
-const CARD_TURNS: [[usize; 3]; 2] = [[1, 5, 9], [3, 7, 11]];
+use engine::slot1::Symbol;
+use engine::{buffalo, fortune};
 
 const GREEN: &str = "32";
 const YELLOW: &str = "33";
@@ -50,18 +44,16 @@ impl Style {
     }
 }
 
+/// Between frames.
+pub const FRAME_MS: u64 = 50;
+
 /// The animation, 8 lines a frame. Every frame after the first starts by
-/// moving back over the one before it. The last one shows the result.
+/// moving back over the one before it. The last one shows everything.
 pub fn frames(round: &Round, style: Style) -> Vec<String> {
-    (0..FRAMES)
+    let last = games::settles(&round.outcome) + games::celebration(round);
+    (0..=last)
         .map(|f| {
-            let mut lines: Vec<String> = match round.outcome {
-                Outcome::Slots(spin) => reels(&spin, f, style),
-                Outcome::Coinflip(side) => coin(side, f, style),
-                Outcome::Dice(dice) => two_dice(dice, f, style),
-                Outcome::Baccarat(hand) => cards(&hand, f, style),
-            }
-            .into();
+            let mut lines = games::draw(round, f, style).lines(style);
             lines.extend(status(round, f, style));
             let back = if f == 0 { "" } else { "\x1b[8A\r" };
             let body: String = lines.iter().map(|l| format!("{l}\x1b[K\n")).collect();
@@ -72,10 +64,21 @@ pub fn frames(round: &Round, style: Style) -> Vec<String> {
 
 fn status(round: &Round, f: usize, style: Style) -> [String; 3] {
     let bet = bet_text(round);
-    if f < LAST {
-        let chips = commas(round.balance_after - round.payout);
+    let (settles, party) = (
+        games::settles(&round.outcome),
+        games::celebration(round) as u64,
+    );
+    let before = round.balance_after - round.payout;
+    if f < settles {
+        let chips = commas(before);
         return ["".into(), format!("  chips {chips}   {bet}"), "".into()];
     }
+    // A win counts up, reaching the full amount on the last frame.
+    let counted = match party {
+        0 => round.payout,
+        _ => round.payout * (f - settles) as u64 / party,
+    };
+    let done = counted == round.payout;
     let result = if round.payout == 0 {
         style.paint("no win", DIM)
     } else if round.hundredths == 100 {
@@ -84,7 +87,7 @@ fn status(round: &Round, f: usize, style: Style) -> [String; 3] {
             _ => "bet back".into(),
         }
     } else {
-        let win = format!("WIN {} ({})", commas(round.payout), times(round.hundredths));
+        let win = format!("WIN {} ({})", commas(counted), times(round.hundredths));
         style.paint(&win, BOLD_GREEN)
     };
     let total = match round.outcome {
@@ -94,8 +97,12 @@ fn status(round: &Round, f: usize, style: Style) -> [String; 3] {
     let next = &hex(&round.next_commitment)[..16];
     [
         format!("  {total}{result}"),
-        format!("  chips {}   {bet}", commas(round.balance_after)),
-        style.paint(&format!("  round {}  next {next}", round.id), DIM),
+        format!("  chips {}   {bet}", commas(before + counted)),
+        if done {
+            style.paint(&format!("  round {}  next {next}", round.id), DIM)
+        } else {
+            "".into()
+        },
     ]
 }
 
@@ -129,145 +136,9 @@ fn symbol_color(symbol: Symbol) -> &'static str {
     }
 }
 
-fn reels(spin: &Spin, f: usize, style: Style) -> [String; 5] {
-    let side = style.pick("│", "|");
-    let row = |offset: usize| {
-        let mut line = String::from(side);
-        for (stop, stops_on) in spin.stops.into_iter().zip(REEL_STOPS) {
-            // A moving reel is as many steps short of its stop as it has frames left.
-            let steps = stops_on.saturating_sub(f) * 3;
-            let shown = STRIP[(stop as usize + steps + offset) % STRIP.len()];
-            let text = style.paint(symbol(shown, style), symbol_color(shown));
-            line.push_str(&format!("  {text}  {side}"));
-        }
-        line
-    };
-    [
-        style
-            .pick("      ┌─────┬─────┬─────┐", "      +-----+-----+-----+")
-            .into(),
-        format!("      {}", row(STRIP.len() - 1)),
-        format!("    > {} <", row(0)),
-        format!("      {}", row(1)),
-        style
-            .pick("      └─────┴─────┴─────┘", "      +-----+-----+-----+")
-            .into(),
-    ]
-}
-
-fn coin(side: Side, f: usize, style: Style) -> [String; 5] {
-    let shown = match (f, f % 4) {
-        (LAST, _) => Some(side),
-        (_, 0) => Some(Side::Heads),
-        (_, 2) => Some(Side::Tails),
-        _ => None, // edge on
-    };
-    let gold = |line: &str| format!("          {}", style.paint(line, YELLOW));
-    let Some(shown) = shown else {
-        let edge = gold(style.pick("    ┃", "    |"));
-        return [(); 5].map(|()| edge.clone());
-    };
-    let name = match shown {
-        Side::Heads => "HEADS",
-        Side::Tails => "TAILS",
-    };
-    let wall = style.pick("│", "|");
-    let blank = gold(&format!("{wall}       {wall}"));
-    [
-        gold(style.pick("╭───────╮", ".-------.")),
-        blank.clone(),
-        gold(&format!("{wall} {name} {wall}")),
-        blank,
-        gold(style.pick("╰───────╯", "'-------'")),
-    ]
-}
-
-fn two_dice(dice: [u8; 2], f: usize, style: Style) -> [String; 5] {
-    let faces: [u8; 2] = std::array::from_fn(|i| {
-        if f >= DIE_STOPS[i] {
-            dice[i]
-        } else {
-            (f * 5 / 2 + i * 2) as u8 % 6 + 1
-        }
-    });
-    let pip = style.pick("●", "o");
-    let wall = style.pick("│", "|");
-    let row = |line: usize| {
-        let [a, b] = faces.map(|face| {
-            let [l, c, r] = pips(face)[line].map(|on| if on { pip } else { " " });
-            format!("{wall} {l} {c} {r} {wall}")
-        });
-        format!("      {a}   {b}")
-    };
-    let edge = |part: &str| format!("      {part}   {part}");
-    [
-        edge(style.pick("┌───────┐", "+-------+")),
-        row(0),
-        row(1),
-        row(2),
-        edge(style.pick("└───────┘", "+-------+")),
-    ]
-}
-
-fn pips(face: u8) -> [[bool; 3]; 3] {
-    let corner = face >= 4;
-    let slant = face >= 2;
-    let side = face == 6;
-    [
-        [slant, false, corner],
-        [side, face % 2 == 1, side],
-        [corner, false, slant],
-    ]
-}
-
-fn cards(hand: &Hand, f: usize, style: Style) -> [String; 5] {
-    let row = |name: &str, cards: [Option<u8>; 3], turns: [usize; 3]| {
-        let mut line = format!("  {name}  ");
-        let mut total = 0;
-        for (i, (card, turn)) in cards.into_iter().zip(turns).enumerate() {
-            line.push_str(&match card {
-                Some(card) if f >= turn => {
-                    total += baccarat::card_value(card);
-                    card_text(card, style)
-                }
-                _ if i < 2 => format!("{}  ", style.pick("▒▒", "##")),
-                _ => "    ".into(),
-            });
-        }
-        format!("{line}  {}", total % 10)
-    };
-    let winner = match hand.winner {
-        Winner::Player => "PLAYER WINS",
-        Winner::Banker => "BANKER WINS",
-        Winner::Tie => "TIE",
-    };
-    [
-        "".into(),
-        row("PLAYER", hand.player, CARD_TURNS[0]),
-        row("BANKER", hand.banker, CARD_TURNS[1]),
-        "".into(),
-        if f == LAST {
-            format!("  {winner}")
-        } else {
-            "".into()
-        },
-    ]
-}
-
-/// A card padded to four columns. Suits do not affect the game.
-fn card_text(card: u8, style: Style) -> String {
-    const RANKS: [&str; 13] = [
-        "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
-    ];
-    let rank = RANKS[card as usize % 13];
-    let suit = card as usize / 13;
-    let mark = style.pick(["♠", "♥", "♦", "♣"], ["s", "h", "d", "c"])[suit];
-    let text = format!("{rank}{mark}");
-    let text = match suit {
-        1 | 2 => style.paint(&text, RED),
-        _ => text,
-    };
-    format!("{text}{}", " ".repeat(3 - rank.len()))
+fn list(numbers: &[u8]) -> String {
+    let text: Vec<String> = numbers.iter().map(u8::to_string).collect();
+    text.join(",")
 }
 
 /// Everything needed to check a finished round.
@@ -278,6 +149,34 @@ pub fn round_text(round: &Round) -> String {
             let symbols = spin.symbols.map(|s| symbol(s, Style::Mono)).join(" ");
             format!("{symbols}  (stops {a},{b},{c})")
         }
+        Outcome::Buffalo(spin) => {
+            let rows = (0..3).map(|row| {
+                let shown = (0..5).map(|reel| {
+                    let strip = buffalo::STRIPS[reel];
+                    strip[(spin.stops[reel] as usize + 31 + row) % 32] as char
+                });
+                shown.collect::<String>()
+            });
+            let rows: Vec<String> = rows.collect();
+            format!("{}  (stops {})", rows.join(" / "), list(&spin.stops))
+        }
+        Outcome::Fortune(spin) => {
+            let rows = (0..3).map(|row| {
+                let shown = (0..3).map(|reel| {
+                    let strip = fortune::STRIPS[reel];
+                    strip[(spin.stops[reel] as usize + 31 + row) % 32] as char
+                });
+                shown.collect::<String>()
+            });
+            let rows: Vec<String> = rows.collect();
+            format!(
+                "{} times {}  (stops {},{})",
+                rows.join(" / "),
+                spin.multiplier(),
+                list(&spin.stops),
+                spin.multiplier_stop
+            )
+        }
         Outcome::Coinflip(Side::Heads) => "heads".into(),
         Outcome::Coinflip(Side::Tails) => "tails".into(),
         Outcome::Dice([a, b]) => format!("{a} and {b}, total {}", a + b),
@@ -286,7 +185,7 @@ pub fn round_text(round: &Round) -> String {
                 let cards: Vec<String> = cards
                     .into_iter()
                     .flatten()
-                    .map(|c| card_text(c, Style::Mono).trim().to_string())
+                    .map(|c| games::card_name(c, Style::Mono))
                     .collect();
                 cards.join(" ")
             };
@@ -418,6 +317,7 @@ pub fn times(hundredths: u32) -> String {
 mod tests {
     use super::*;
     use crate::store::{BigWin, Store};
+    use engine::baccarat::{self, Winner};
     use engine::fair::{outcome, Stream};
     use engine::slot1::STRIP;
 
@@ -525,12 +425,56 @@ mod tests {
     }
 
     #[test]
-    fn result_appears_only_in_the_last_frame() {
+    fn result_appears_only_once_settled() {
         for play in Play::ALL {
-            let all = frames(&round(play, 3), Style::Mono);
-            for frame in &all[..all.len() - 1] {
-                assert!(!frame.contains("WIN") && !frame.contains("no win"));
-                assert!(!frame.contains("WINS") && !frame.contains("bet back"));
+            for n in 0..50 {
+                let r = round(play, n);
+                let all = frames(&r, Style::Mono);
+                let settles = games::settles(&r.outcome);
+                for (f, frame) in all.iter().enumerate() {
+                    let told = ["WIN", "no win", "bet back"]
+                        .iter()
+                        .any(|words| frame.contains(words));
+                    assert_eq!(told, f >= settles, "{play:?} {n} frame {f}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn winnings_count_up_to_the_payout() {
+        for play in Play::ALL {
+            for n in 0..200 {
+                let r = round(play, n);
+                let all = frames(&r, Style::Mono);
+                let counted: Vec<u64> = all
+                    .iter()
+                    .filter_map(|f| {
+                        let (_, n) = f.split_once("WIN ")?;
+                        n.split_once(" (")?.0.replace(',', "").parse().ok()
+                    })
+                    .collect();
+                assert_eq!(!counted.is_empty(), r.hundredths > 100);
+                assert!(counted.is_sorted());
+                if let Some((last, rest)) = counted.split_last() {
+                    assert_eq!(*last, r.payout);
+                    assert!(rest.iter().all(|n| *n < r.payout));
+                }
+                // The round number says the animation is over.
+                let ends = all.iter().filter(|f| f.contains("round 9999999")).count();
+                assert_eq!(ends, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn short_when_lost_and_never_long() {
+        for play in Play::ALL {
+            for n in 0..400 {
+                let r = round(play, n);
+                let ms = frames(&r, Style::Mono).len() as u64 * FRAME_MS;
+                let most = if r.payout == 0 { 2_000 } else { 4_500 };
+                assert!(ms <= most, "{play:?} {n}: {ms} ms");
             }
         }
     }
@@ -542,7 +486,8 @@ mod tests {
                 for style in STYLES {
                     for frame in frames(&round(play, n), style) {
                         for line in plain(&frame).lines() {
-                            assert!(line.chars().count() <= 40, "{line:?}");
+                            let wide: usize = line.chars().map(canvas::columns).sum();
+                            assert!(wide <= 40, "{line:?}");
                         }
                     }
                 }
@@ -573,7 +518,7 @@ mod tests {
     fn frames_overwrite() {
         for play in Play::ALL {
             let all = frames(&round(play, 1), Style::Color);
-            assert_eq!(all.len(), 15);
+            assert!(all.len() > 20);
             for (i, frame) in all.iter().enumerate() {
                 assert_eq!(frame.matches('\n').count(), 8);
                 assert_eq!(frame.starts_with("\x1b[8A\r"), i > 0);

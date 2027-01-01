@@ -101,6 +101,8 @@ pub fn app(mut store: Store, config: Config) -> Result<Router, Error> {
     for (path, game) in [
         ("/play", "menu"),
         ("/slots", "slots"),
+        ("/buffalo", "buffalo"),
+        ("/fortune", "fortune"),
         ("/coinflip", "coinflip"),
         ("/dice", "dice"),
         ("/baccarat", "baccarat"),

@@ -23,11 +23,29 @@
   What a win pays includes your bet: 2x on a bet of 25 gives you 50.
 
   Slots        @URL@/slots
-    Three reels, one line. The best match pays.
-    7 7 7  300x     ★ ★ ★  25x      ● ● any  4x
-    $ $ $  150x     ▲ ▲ ▲  20x      ▲ ▲ any  2x
-    ◆ ◆ ◆  75x      ■ ■ ■  6x       ● first  1x
-    ● ● ●  25x
+    Three machines. Press 1, 2 or 3 to switch between them.
+
+    1 Classic. Three reels, one line. The best match pays.
+      7 7 7  300x     ★ ★ ★  25x      ● ● any  4x
+      $ $ $  150x     ▲ ▲ ▲  20x      ▲ ▲ any  2x
+      ◆ ◆ ◆  75x      ■ ■ ■  6x       ● first  1x
+      ● ● ●  25x
+
+    2 Buffalo. Five reels, no lines. Match a symbol on reels next to
+      each other, starting from the left, anywhere on each reel.
+      Two of it on one reel pays double. WILD counts as any symbol.
+                 2 reels   3      4      5
+      \oo/       1x        2x     10x    100x     buffalo
+      \V/        -         1.5x   5x     30x      eagle
+      ^w^        -         1.5x   4x     20x      wolf
+      A K        -         1x     2x     6x
+      Q J        -         1x     1.5x   4x
+
+    3 Fortune. Three in a row on any of five lines: across or
+      diagonal. Then the small reel multiplies the win, up to 8x.
+      龍 dragon  40x       玉 jade  2x
+      福 luck    12x       魚 fish  1x
+      金 gold    5x        茶 tea   1x
 
   Coinflip     @URL@/coinflip
     h heads, t tails. Pays 1.96x.

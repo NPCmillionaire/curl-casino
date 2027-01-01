@@ -13,8 +13,8 @@ Then, in another terminal:
 
     curl -fsSL http://127.0.0.1:7777/play | sh
 
-Each game also has its own address: `/slots`, `/coinflip`, `/dice`,
-`/baccarat` and `/crash`. `curl http://127.0.0.1:7777` shows who is playing.
+Each game also has its own address: `/slots`, `/buffalo`, `/fortune`,
+`/coinflip`, `/dice`, `/baccarat` and `/crash`. `curl http://127.0.0.1:7777` shows who is playing.
 
 You start with 1,000 chips. Bets are 10 to 500. Below 10 chips, press `r` to go
 back to 1,000, once an hour. When you quit, you can save your login to
