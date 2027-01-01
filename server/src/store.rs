@@ -1,6 +1,10 @@
 //! Accounts, chips and settled bets, in SQLite. Every chip movement is a
 //! ledger row written in the same transaction as the balance.
 
+mod crash;
+
+pub use crash::{CrashBet, CrashRound, CrashSeat, Revealed};
+
 use crate::games::{Outcome, Play};
 use engine::fair::{self, Hash, Stream};
 use engine::money;
@@ -15,7 +19,7 @@ pub const BIG_WIN_HUNDREDTHS: u32 = 5_000;
 const REFILL_WAIT_SECS: i64 = 3_600;
 const ACTIVE_SECS: i64 = 300;
 
-const SCHEMA: &str = "
+const SCHEMA_1: &str = "
 CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   token_hash BLOB NOT NULL UNIQUE, balance INTEGER NOT NULL CHECK (balance >= 0),
   next_seed BLOB NOT NULL, plays INTEGER NOT NULL DEFAULT 0,
@@ -85,7 +89,15 @@ pub struct Round {
 
 pub struct Lobby {
     pub active: Vec<String>,
-    pub big_wins: Vec<Round>,
+    pub big_wins: Vec<BigWin>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BigWin {
+    pub player: String,
+    pub game: String,
+    pub payout: u64,
+    pub hundredths: u32,
 }
 
 #[derive(Debug)]
@@ -95,6 +107,12 @@ pub enum Error {
     NotEnoughChips { balance: u64 },
     RefillNotNeeded,
     RefillTooSoon { wait_secs: i64 },
+    BadAuto,
+    BetsClosed,
+    AlreadyIn,
+    NotIn,
+    NotStarted,
+    TooLate,
     Db(rusqlite::Error),
 }
 
@@ -121,7 +139,10 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == 0 {
-            tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(SCHEMA_1)?;
+        }
+        if version < 2 {
+            tx.execute_batch(crash::SCHEMA_2)?;
         }
         tx.commit()?;
         Ok(Store { db })
@@ -150,7 +171,7 @@ impl Store {
             params![name, fair::sha256(&[&secret]), random(), now],
         )?;
         let id = tx.last_insert_rowid();
-        add_chips(&tx, id, START_CHIPS as i64, "start", None, now)?;
+        add_chips(&tx, id, START_CHIPS as i64, "start", Source::House, now)?;
         let account = tx.query_row(
             "SELECT id, name, balance, next_seed FROM accounts WHERE id = ?1",
             [id],
@@ -188,7 +209,7 @@ impl Store {
             }
         }
         let missing = (START_CHIPS - account.balance) as i64;
-        add_chips(&tx, account.id, missing, "refill", None, now)?;
+        add_chips(&tx, account.id, missing, "refill", Source::House, now)?;
         tx.execute(
             "UPDATE accounts SET refilled_at = ?1, last_seen = ?1 WHERE id = ?2",
             params![now, account.id],
@@ -254,9 +275,23 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
-        add_chips(&tx, account.id, -(req.bet as i64), "bet", Some(id), now)?;
+        add_chips(
+            &tx,
+            account.id,
+            -(req.bet as i64),
+            "bet",
+            Source::Round(id),
+            now,
+        )?;
         if payout > 0 {
-            add_chips(&tx, account.id, payout as i64, "win", Some(id), now)?;
+            add_chips(
+                &tx,
+                account.id,
+                payout as i64,
+                "win",
+                Source::Round(id),
+                now,
+            )?;
         }
         tx.execute(
             "UPDATE accounts SET next_seed = ?1, plays = plays + 1, last_seen = ?2 WHERE id = ?3",
@@ -292,10 +327,26 @@ impl Store {
         let big_wins = self
             .db
             .prepare(&format!(
-                "{ROUND_COLUMNS} WHERE r.hundredths >= {BIG_WIN_HUNDREDTHS}
-                 ORDER BY r.id DESC LIMIT 5"
+                "SELECT name, game, payout, hundredths FROM (
+                   SELECT * FROM (
+                     SELECT a.name, r.game, r.payout, r.hundredths, r.created_at AS at, r.id
+                     FROM rounds r JOIN accounts a ON a.id = r.account_id
+                     WHERE r.hundredths >= {BIG_WIN_HUNDREDTHS} ORDER BY r.id DESC LIMIT 5)
+                   UNION ALL
+                   SELECT * FROM (
+                     SELECT a.name, 'crash', b.payout, b.cashed_at, b.paid_at, b.id
+                     FROM crash_bets b JOIN accounts a ON a.id = b.account_id
+                     WHERE b.cashed_at >= {BIG_WIN_HUNDREDTHS} ORDER BY b.id DESC LIMIT 5))
+                 ORDER BY at DESC, id DESC LIMIT 5"
             ))?
-            .query_map([], round_from)?
+            .query_map([], |r| {
+                Ok(BigWin {
+                    player: r.get(0)?,
+                    game: r.get(1)?,
+                    payout: r.get::<_, i64>(2)? as u64,
+                    hundredths: r.get(3)?,
+                })
+            })?
             .collect::<Result<_, _>>()?;
         Ok(Lobby { active, big_wins })
     }
@@ -356,24 +407,45 @@ fn find_account(db: &Connection, token: &str) -> Result<Account, Error> {
     .ok_or(Error::UnknownToken)
 }
 
+/// What a ledger row belongs to.
+enum Source {
+    House,
+    Round(i64),
+    CrashBet(i64),
+}
+
 /// Changes a balance and records it. Call inside a transaction.
 fn add_chips(
     db: &Connection,
     account_id: i64,
     delta: i64,
     reason: &str,
-    round_id: Option<i64>,
+    source: Source,
     now: i64,
 ) -> Result<(), Error> {
+    let (round_id, crash_bet_id) = match source {
+        Source::House => (None, None),
+        Source::Round(id) => (Some(id), None),
+        Source::CrashBet(id) => (None, Some(id)),
+    };
     let balance: i64 = db.query_row(
         "UPDATE accounts SET balance = balance + ?1 WHERE id = ?2 RETURNING balance",
         params![delta, account_id],
         |r| r.get(0),
     )?;
     db.execute(
-        "INSERT INTO ledger (account_id, delta, reason, round_id, balance_after, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![account_id, delta, reason, round_id, balance, now],
+        "INSERT INTO ledger (account_id, delta, reason, round_id, crash_bet_id, balance_after,
+           created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            account_id,
+            delta,
+            reason,
+            round_id,
+            crash_bet_id,
+            balance,
+            now
+        ],
     )?;
     Ok(())
 }
@@ -412,6 +484,16 @@ fn round_from(r: &Row) -> rusqlite::Result<Round> {
 }
 
 #[cfg(test)]
+impl Store {
+    /// Moves a balance to `to` with a matching ledger row.
+    pub fn set_balance(&self, token: &str, to: u64) {
+        let account = self.account(token).unwrap();
+        let delta = to as i64 - account.balance as i64;
+        add_chips(&self.db, account.id, delta, "test", Source::House, 0).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use engine::coinflip::Side;
@@ -421,26 +503,6 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         let token = store.create_guest(0).unwrap().token;
         (store, token)
-    }
-
-    /// Moves a balance to `to` with a matching ledger row.
-    fn set_balance(store: &Store, token: &str, to: u64) {
-        let a = store.account(token).unwrap();
-        store
-            .db
-            .execute(
-                "INSERT INTO ledger (account_id, delta, reason, balance_after, created_at)
-                 VALUES (?1, ?2, 'test', ?3, 0)",
-                params![a.id, to as i64 - a.balance as i64, to as i64],
-            )
-            .unwrap();
-        store
-            .db
-            .execute(
-                "UPDATE accounts SET balance = ?1 WHERE id = ?2",
-                params![to as i64, a.id],
-            )
-            .unwrap();
     }
 
     fn request(n: u32, bet: u64, play: Play) -> BetRequest {
@@ -498,14 +560,14 @@ mod tests {
     #[test]
     fn refill_rules() {
         let (mut store, token) = guest();
-        set_balance(&store, &token, 10);
+        store.set_balance(&token, 10);
         assert!(matches!(
             store.refill(&token, 1_000),
             Err(Error::RefillNotNeeded)
         ));
-        set_balance(&store, &token, 9);
+        store.set_balance(&token, 9);
         assert_eq!(store.refill(&token, 1_000).unwrap().balance, 1_000);
-        set_balance(&store, &token, 0);
+        store.set_balance(&token, 0);
         assert!(matches!(
             store.refill(&token, 1_001),
             Err(Error::RefillTooSoon { wait_secs: 3_599 })
@@ -554,7 +616,7 @@ mod tests {
         let (mut store, token) = guest();
         for n in 0..500 {
             if store.account(&token).unwrap().balance < 50 {
-                set_balance(&store, &token, 1_000);
+                store.set_balance(&token, 1_000);
             }
             let before = store.account(&token).unwrap().balance;
             let play = Play::ALL[n as usize % Play::ALL.len()];
@@ -588,7 +650,7 @@ mod tests {
     #[test]
     fn bad_bets_change_nothing() {
         let (mut store, token) = guest();
-        set_balance(&store, &token, 499);
+        store.set_balance(&token, 499);
         let before = store.account(&token).unwrap();
         let ledger = rows(&store, "ledger");
         for bet in [0, 9, 501, u64::MAX] {
@@ -613,7 +675,7 @@ mod tests {
             let r = store
                 .play(&new.token, &request(n, 10, Play::Slots), 700)
                 .unwrap();
-            let hundredths = if n == 6 { 4_999 } else { 5_000 };
+            let hundredths = if n == 6 { 4_999 } else { 5_000 + n };
             store
                 .db
                 .execute(
@@ -625,8 +687,8 @@ mod tests {
         let lobby = store.lobby(1_000).unwrap();
         assert_eq!(lobby.active, vec![new.account.name]);
         assert!(!lobby.active.contains(&old.account.name));
-        let ids: Vec<i64> = lobby.big_wins.iter().map(|w| w.id).collect();
-        assert_eq!(ids, vec![6, 5, 4, 3, 2]);
+        let sizes: Vec<u32> = lobby.big_wins.iter().map(|w| w.hundredths).collect();
+        assert_eq!(sizes, [5_005, 5_004, 5_003, 5_002, 5_001]);
         assert!(store.lobby(1_001).unwrap().active.is_empty());
     }
 }

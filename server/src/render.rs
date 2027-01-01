@@ -353,7 +353,7 @@ pub fn lobby_text(lobby: &Lobby, url: &str) -> String {
                 "    {} won {} on {} ({})\n",
                 win.player,
                 commas(win.payout),
-                win.play.names().0,
+                win.game,
                 times(win.hundredths)
             ));
         }
@@ -405,7 +405,7 @@ fn times(hundredths: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Store;
+    use crate::store::{BigWin, Store};
     use engine::fair::{outcome, Stream};
     use engine::slot1::STRIP;
 
@@ -600,7 +600,12 @@ mod tests {
 
         let lobby = Lobby {
             active: (0..12).map(|n| format!("<b>{n}")).collect(),
-            big_wins: vec![round(Play::Slots, 1)],
+            big_wins: vec![BigWin {
+                player: "guest-999999".into(),
+                game: "slots".into(),
+                payout: 750,
+                hundredths: 7_500,
+            }],
         };
         let text = lobby_text(&lobby, "http://x");
         assert!(text.contains("12 playing") && text.contains("and 2 more"));

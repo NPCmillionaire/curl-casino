@@ -278,6 +278,10 @@ fn bad(message: &str) -> Refusal {
     Refusal(StatusCode::BAD_REQUEST, message.into())
 }
 
+fn conflict(message: &str) -> Refusal {
+    Refusal(StatusCode::CONFLICT, message.into())
+}
+
 fn not_found() -> Refusal {
     Refusal(StatusCode::NOT_FOUND, "Nothing here.".into())
 }
@@ -307,6 +311,12 @@ impl From<Error> for Refusal {
                 StatusCode::CONFLICT,
                 format!("Next refill in {} min.", (wait_secs + 59) / 60),
             ),
+            Error::BadAuto => bad("Automatic cash-out is 1.01x to 100x."),
+            Error::BetsClosed => conflict("Bets are closed. Wait for the next one."),
+            Error::AlreadyIn => conflict("You're already in this round."),
+            Error::NotIn => conflict("You have no bet in this round."),
+            Error::NotStarted => conflict("It hasn't started climbing yet."),
+            Error::TooLate => conflict("Too late, it crashed."),
             Error::Db(e) => broken(&e),
         }
     }
