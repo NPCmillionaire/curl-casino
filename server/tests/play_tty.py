@@ -41,7 +41,8 @@ class Casino:
         self.port = free_port()
         self.url = f"http://127.0.0.1:{public_port or self.port}"
         env = dict(os.environ, CASINO_ADDR=f"127.0.0.1:{self.port}",
-                   CASINO_DB=str(self.dir / "casino.db"), CASINO_URL=self.url)
+                   CASINO_DB=str(self.dir / "casino.db"), CASINO_URL=self.url,
+                   CASINO_CRASH_BETTING_SECS="1", CASINO_CRASH_PAUSE_SECS="1")
         self.proc = subprocess.Popen([SERVER], env=env, stdout=subprocess.DEVNULL)
         for _ in range(100):
             with contextlib.suppress(OSError):
@@ -130,9 +131,10 @@ class Terminal:
 
 
 class CutProxy:
-    """Passes connections through, cutting the first `cuts` bet responses."""
+    """Passes connections through, cutting the first `cuts` responses from `path`."""
 
-    def __init__(self, cuts, after_frame):
+    def __init__(self, cuts, after_frame, path=b"/v1/play/"):
+        self.path = path
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         self.target, self.cuts, self.after_frame = None, cuts, after_frame
@@ -153,7 +155,7 @@ class CutProxy:
             while m and len(body) < int(m[1]):
                 body += client.recv(65536)
             server.sendall(head + b"\r\n\r\n" + body)
-            cut = b"/v1/play/" in head and self.cuts > 0
+            cut = self.path in head and self.cuts > 0
             self.cuts -= cut
             seen = b""
             while data := server.recv(65536):
@@ -352,6 +354,36 @@ def test_ctrl_c():
             assert t.wait() == 130
 
 
+def test_ctrl_c_just_before_a_key_wait():
+    # Only the script gets the signal, as if its `dd` had not started yet.
+    with Casino() as c:
+        t = Terminal(c, "/slots")
+        t.ready()
+        time.sleep(0.3)
+        group = subprocess.run(["ps", "-axo", "pid,pgid,comm"], capture_output=True, text=True).stdout
+        pids = [int(p) for p, g, name in (line.split(None, 2) for line in group.splitlines()[1:])
+                if g == str(t.proc.pid) and os.path.basename(name) == SHELL and int(p) != t.proc.pid]
+        os.kill(min(pids), signal.SIGINT)
+        t.expect("\x1b[?1049l", timeout=5)
+        assert t.wait() == 130
+
+
+def test_hang_up():
+    with Casino() as c:
+        t = Terminal(c, "/crash")
+        t.expect("Bet to start a round")
+        url = c.url
+        os.close(t.slave)
+        t.proc.kill()  # the session leader goes, as when a window is closed
+        t.proc.wait()
+        for _ in range(50):
+            running = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+            if url not in running:
+                return
+            time.sleep(0.1)
+        raise AssertionError("still running after the terminal closed")
+
+
 def test_cut_off_download():
     with Casino() as c:
         script = subprocess.check_output(["curl", "-fsSL", c.url + "/play"])
@@ -377,6 +409,102 @@ def test_no_token_in_ps():
         assert token not in text
 
 
+def crash_bet(t):
+    t.send("b")
+    t.expect("In for 25.")
+
+
+def test_crash_bet_and_cash_out():
+    with Casino() as c:
+        t = Terminal(c, "/play")
+        t.expect("[q]uit")
+        t.send("5")
+        t.expect("Bet to start a round")
+        for _ in range(20):
+            crash_bet(t)
+            t.expect("Climbing in 1")
+            t.expect(re.compile(rb"1\.\d\dx"))
+            t.send(" ")
+            if "Out at" in t.expect(re.compile(rb"Out at|Too late")):
+                break
+            t.expect("Bet to start a round")
+        t.expect("You have")
+        t.quit()
+        bet, payout = c.sql("SELECT bet, payout FROM crash_bets ORDER BY id DESC LIMIT 1")[0]
+        assert bet == 25 and payout >= 25
+
+
+def test_crash_automatic_cash_out():
+    with Casino() as c:
+        t = Terminal(c, "/crash")
+        t.ready()
+        t.send("aa")
+        t.expect("auto 1.5x >")
+        t.expect("auto 2x >")
+        crash_bet(t)
+        t.expect("auto 2x")
+        t.send("aaaa")
+        t.ready()
+        t.quit()
+        assert c.sql("SELECT auto FROM crash_bets") == [(200,)]
+
+
+def test_crash_drawing_stops():
+    for key, leaves in [("m", False), ("q", True), ("\x03", True)]:
+        with Casino() as c:
+            t = Terminal(c, "/crash")
+            t.ready()
+            crash_bet(t)
+            t.expect("Climbing in 1")
+            t.send(key)
+            t.expect("[y/N]" if key == "q" else "exit=130." if leaves else "[q]uit")
+            time.sleep(0.3)
+            size = len(t.out)
+            time.sleep(1.5)  # the climb starts in this time
+            assert len(t.out) == size, t.out[size:]
+            running = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+            assert f"{c.url}/v1/crash/watch" not in running
+            t.proc.kill()
+
+
+def test_crash_stream_reconnects():
+    proxy = CutProxy(cuts=1, after_frame=True, path=b"/v1/crash/watch")
+    with Casino(proxy.port) as c:
+        proxy.target = c.port
+        t = Terminal(c, "/crash")
+        t.expect("Bet to start a round")
+        t.expect("Reconnecting")
+        t.expect("Bet to start a round")
+        crash_bet(t)
+        t.expect("Climbing in 1")
+        t.quit()
+
+
+def test_crash_lost_bet_reply_charges_once():
+    proxy = CutProxy(cuts=1, after_frame=False, path=b"/v1/crash/bet")
+    with Casino(proxy.port) as c:
+        proxy.target = c.port
+        t = Terminal(c, "/crash")
+        t.ready()
+        crash_bet(t)
+        t.quit()
+        assert proxy.cuts == 0
+        assert c.sql("SELECT count(*) FROM crash_bets") == [(1,)]
+
+
+def test_crash_held_keys():
+    with Casino() as c:
+        t = Terminal(c, "/crash")
+        t.ready()
+        t.send("b" * 20)
+        t.expect("In for 25.")
+        time.sleep(0.3)
+        assert c.sql("SELECT count(*) FROM crash_bets") == [(1,)]
+        t.send("x")
+        assert b"already in" not in t.out
+        t.quit()
+
+
 def test_plain_styles():
     with Casino() as c:
         t = Terminal(c, "/slots", LC_ALL="C")
@@ -384,6 +512,10 @@ def test_plain_styles():
         t.send(" ")
         t.expect("round 1 ")
         t.ready()
+        t.quit()
+        assert t.out.isascii()
+        t = Terminal(c, "/crash", LC_ALL="C")
+        t.expect("Bet to start a round")
         t.quit()
         assert t.out.isascii()
         t = Terminal(c, "/slots", NO_COLOR="1")
