@@ -547,7 +547,9 @@ mod tests {
         w.tick(f.ends + 500);
         let late = w.table.bet(&mut w.store, &a, &request, w.now, 0).unwrap();
         assert!(!late.live);
-        assert_eq!(w.balance(&a), 900);
+        // The bet rode to the end, which pays only at the top.
+        let won = if f.point == 10_000 { 10_000 } else { 0 };
+        assert_eq!(w.balance(&a), 900 + won);
         assert!(w.table.view(w.now, None).seats.is_empty());
     }
 
