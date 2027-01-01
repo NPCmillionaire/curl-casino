@@ -200,18 +200,14 @@ async fn errors() {
     assert_eq!(refill.status(), 409);
     assert_eq!(c.balance(&token).await, START_CHIPS);
 
-    // Bet 500 until the balance cannot cover it.
-    for n in 2..100 {
-        let short = c.balance(&token).await < 500;
-        let r = c.play(&token, "coinflip", form(n, "500", "heads")).await;
-        if short {
-            assert_eq!(r.status(), 409);
-            assert!(r.text().await.unwrap().starts_with("Not enough chips"));
-            return;
-        }
-        assert_eq!(r.status(), 200);
-    }
-    panic!("never ran out of chips");
+    rusqlite::Connection::open(&c.db)
+        .unwrap()
+        .execute("UPDATE accounts SET balance = 499", [])
+        .unwrap();
+    let r = c.play(&token, "coinflip", form(2, "500", "heads")).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(r.text().await.unwrap(), "Not enough chips. You have 499.\n");
+    assert_eq!(c.balance(&token).await, 499);
 }
 
 #[tokio::test]
