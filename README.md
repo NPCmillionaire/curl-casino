@@ -1,6 +1,6 @@
 # Curl Casino
 
-A casino you play from a terminal. Slots, coinflip, dice, baccarat and crash
+A casino you play from a terminal, live at [curl.casino](https://curl.casino). Slots, coinflip, dice, baccarat and crash
 need nothing but `curl`. Play chips only: they cannot be bought, sold or cashed out.
 
 ## Play it locally
@@ -49,6 +49,21 @@ casino.example.com {
     }
 }
 ```
+
+## Deploy
+
+curl.casino runs as one container behind a shared Caddy. On the server,
+`/srv/sites/curl-casino` holds `compose.yaml` (from `deploy/`), the source in
+`app/` and the database in `data/`, which belongs to user 10001. Caddy joins the
+`site_curl-casino` network and has the blocks in `deploy/Caddyfile`.
+
+To update it, from a clean checkout:
+
+    git archive HEAD Cargo.toml Cargo.lock engine server Dockerfile .dockerignore |
+        ssh vps 'sudo tar -x --no-same-owner -C /srv/sites/curl-casino/app'
+    ssh vps 'cd /srv/sites/curl-casino && sudo docker compose build && sudo docker compose up -d'
+
+Players are interrupted for a second or two, and open crash bets are refunded.
 
 ## Check a result
 

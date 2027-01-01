@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curl Casino: play from your terminal</title>
+<meta name="description" content="Slots, coinflip, dice, baccarat and crash, played in your terminal with one curl command. Play chips only, no real money.">
+<meta name="theme-color" content="#2b2c6b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23c4232e'/%3E%3Cpath d='M11 5h0M8 4h0M5 6h0M4.500 9h0M6 12h0M9 12h0M11.500 11h0' stroke='%23ffd873' stroke-width='2.200' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  --dusk: #2b2c6b; --night: #1b1b4b; --enamel: #c4232e; --bulb: #ffd873;
+  --light: #fff3d0; --haze: #c9c8f2;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --board: "Arial Narrow", "Helvetica Neue Condensed", "Roboto Condensed", "Liberation Sans Narrow", Arial, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--dusk); color: var(--light); font: 1.0625rem/1.55 "Avenir Next", Avenir, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+a { color: var(--bulb); text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--bulb); outline-offset: 3px; }
+.wrap { width: min(66rem, 100% - 2.5rem); margin-inline: auto; }
+
+.sign { padding-top: clamp(1.25rem, 4vw, 3rem); }
+.name { background: var(--enamel); border: 5px solid var(--bulb); border-radius: 20px 20px 0 0; padding: clamp(1.1rem, 3.5vw, 2.5rem); }
+.name { display: flex; justify-content: space-between; gap: 5%; }
+.name svg { display: block; min-width: 0; overflow: visible; fill: none; stroke-linecap: round; }
+.curl { flex: 230; }
+.casino { flex: 330; }
+.glow { stroke: #ff9a3d; stroke-width: 15; --lit: .35; opacity: var(--lit); }
+.lamp { stroke: var(--bulb); stroke-width: 8; }
+.hot { stroke: #fffbe9; stroke-width: 3; --lit: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .glow, .hot { animation: strike 1.1s steps(1) both; }
+  @keyframes strike { 0%, 22%, 34% { opacity: 0; } 14%, 28% { opacity: .2; } 46% { opacity: var(--lit); } }
+}
+.letters { background: var(--light); color: #1c1a33; padding: .3rem clamp(1rem, 3vw, 2rem); font: 700 clamp(1.3rem, 4.6vw, 2.9rem)/1.5 var(--board); font-stretch: condensed; text-transform: uppercase; letter-spacing: .05em; list-style: none; }
+.letters li { border-bottom: 2px solid #d9c99b; }
+.letters li:last-child { border: 0; color: #a81722; }
+.slab { background: var(--night); border-radius: 0 0 20px 20px; padding: clamp(1rem, 3vw, 1.75rem) clamp(1rem, 3vw, 2rem); }
+.command { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.5rem; }
+.command code { flex: 1 1 20rem; font: 500 clamp(1rem, 2.5vw, 1.4rem)/1.5 var(--mono); overflow-wrap: anywhere; }
+button { font: inherit; font-weight: 700; line-height: 1; min-height: 3rem; min-width: 10.5rem; padding: 0 1.4rem; color: #1c1a33; background: var(--bulb); border: 0; border-radius: 999px; cursor: pointer; }
+button:hover { background: #ffe6a3; }
+.slab p { margin-top: .9rem; max-width: 62ch; color: var(--haze); }
+
+main { padding-block: clamp(3rem, 8vw, 6rem); }
+h2 { font-size: clamp(1.6rem, 4vw, 2.3rem); line-height: 1.15; letter-spacing: -.015em; }
+.game { display: grid; grid-template-columns: 21rem 1fr; gap: 1.25rem 3rem; align-items: center; padding-block: 2rem; border-top: 1px solid #5556a0; }
+.game:first-of-type { margin-top: 2rem; }
+.game pre { font: 1rem/1.3 var(--mono); background: var(--night); border-radius: 8px; padding: 1.1rem 1.25rem; min-height: 9.4rem; display: grid; align-content: center; overflow: hidden; }
+.game h3 { font-size: 1.5rem; line-height: 1.2; }
+.game p { max-width: 54ch; margin-block: .35rem .6rem; }
+.game code { font: .95rem/1.5 var(--mono); color: var(--haze); overflow-wrap: anywhere; }
+section + section { margin-top: clamp(3rem, 7vw, 5rem); }
+section > p { max-width: 64ch; margin-top: 1rem; }
+.wins { list-style: none; padding: 0; margin-top: 1.25rem; font-size: 1.2rem; }
+.wins li { padding-block: .45rem; }
+.wins b { color: var(--bulb); }
+footer { background: var(--night); padding-block: 2rem; color: var(--haze); }
+@media (max-width: 46rem) {
+  .game { grid-template-columns: 1fr; }
+  .name { flex-direction: column; gap: 1.4rem; }
+  .name svg { flex: none; }
+  .curl { width: 69.7%; }
+  .casino { width: 100%; }
+  button { width: 100%; }
+}
+</style>
+</head>
+<body>
+<header class="sign wrap">
+  <h1 class="name" aria-label="Curl Casino"><svg class="curl" viewBox="0 0 230 70" aria-hidden="true"><path class="glow" d="M15 5h0M25 5h0M35 5h0M5 15h0M45 15h0M5 25h0M5 35h0M5 45h0M5 55h0M45 55h0M15 65h0M25 65h0M35 65h0M65 5h0M105 5h0M65 15h0M105 15h0M65 25h0M105 25h0M65 35h0M105 35h0M65 45h0M105 45h0M65 55h0M105 55h0M75 65h0M85 65h0M95 65h0M125 5h0M135 5h0M145 5h0M155 5h0M125 15h0M165 15h0M125 25h0M165 25h0M125 35h0M135 35h0M145 35h0M155 35h0M125 45h0M145 45h0M125 55h0M155 55h0M125 65h0M165 65h0M185 5h0M185 15h0M185 25h0M185 35h0M185 45h0M185 55h0M185 65h0M195 65h0M205 65h0M215 65h0M225 65h0"/><path class="lamp" d="M15 5h0M25 5h0M35 5h0M5 15h0M45 15h0M5 25h0M5 35h0M5 45h0M5 55h0M45 55h0M15 65h0M25 65h0M35 65h0M65 5h0M105 5h0M65 15h0M105 15h0M65 25h0M105 25h0M65 35h0M105 35h0M65 45h0M105 45h0M65 55h0M105 55h0M75 65h0M85 65h0M95 65h0M125 5h0M135 5h0M145 5h0M155 5h0M125 15h0M165 15h0M125 25h0M165 25h0M125 35h0M135 35h0M145 35h0M155 35h0M125 45h0M145 45h0M125 55h0M155 55h0M125 65h0M165 65h0M185 5h0M185 15h0M185 25h0M185 35h0M185 45h0M185 55h0M185 65h0M195 65h0M205 65h0M215 65h0M225 65h0"/><path class="hot" d="M15 5h0M25 5h0M35 5h0M5 15h0M45 15h0M5 25h0M5 35h0M5 45h0M5 55h0M45 55h0M15 65h0M25 65h0M35 65h0M65 5h0M105 5h0M65 15h0M105 15h0M65 25h0M105 25h0M65 35h0M105 35h0M65 45h0M105 45h0M65 55h0M105 55h0M75 65h0M85 65h0M95 65h0M125 5h0M135 5h0M145 5h0M155 5h0M125 15h0M165 15h0M125 25h0M165 25h0M125 35h0M135 35h0M145 35h0M155 35h0M125 45h0M145 45h0M125 55h0M155 55h0M125 65h0M165 65h0M185 5h0M185 15h0M185 25h0M185 35h0M185 45h0M185 55h0M185 65h0M195 65h0M205 65h0M215 65h0M225 65h0"/></svg><svg class="casino" viewBox="0 0 330 70" aria-hidden="true"><path class="glow" d="M15 5h0M25 5h0M35 5h0M5 15h0M45 15h0M5 25h0M5 35h0M5 45h0M5 55h0M45 55h0M15 65h0M25 65h0M35 65h0M75 5h0M85 5h0M95 5h0M65 15h0M105 15h0M65 25h0M105 25h0M65 35h0M75 35h0M85 35h0M95 35h0M105 35h0M65 45h0M105 45h0M65 55h0M105 55h0M65 65h0M105 65h0M135 5h0M145 5h0M155 5h0M165 5h0M125 15h0M125 25h0M135 35h0M145 35h0M155 35h0M165 45h0M165 55h0M125 65h0M135 65h0M145 65h0M155 65h0M185 5h0M195 5h0M205 5h0M195 15h0M195 25h0M195 35h0M195 45h0M195 55h0M185 65h0M195 65h0M205 65h0M225 5h0M265 5h0M225 15h0M235 15h0M265 15h0M225 25h0M245 25h0M265 25h0M225 35h0M255 35h0M265 35h0M225 45h0M265 45h0M225 55h0M265 55h0M225 65h0M265 65h0M295 5h0M305 5h0M315 5h0M285 15h0M325 15h0M285 25h0M325 25h0M285 35h0M325 35h0M285 45h0M325 45h0M285 55h0M325 55h0M295 65h0M305 65h0M315 65h0"/><path class="lamp" d="M15 5h0M25 5h0M35 5h0M5 15h0M45 15h0M5 25h0M5 35h0M5 45h0M5 55h0M45 55h0M15 65h0M25 65h0M35 65h0M75 5h0M85 5h0M95 5h0M65 15h0M105 15h0M65 25h0M105 25h0M65 35h0M75 35h0M85 35h0M95 35h0M105 35h0M65 45h0M105 45h0M65 55h0M105 55h0M65 65h0M105 65h0M135 5h0M145 5h0M155 5h0M165 5h0M125 15h0M125 25h0M135 35h0M145 35h0M155 35h0M165 45h0M165 55h0M125 65h0M135 65h0M145 65h0M155 65h0M185 5h0M195 5h0M205 5h0M195 15h0M195 25h0M195 35h0M195 45h0M195 55h0M185 65h0M195 65h0M205 65h0M225 5h0M265 5h0M225 15h0M235 15h0M265 15h0M225 25h0M245 25h0M265 25h0M225 35h0M255 35h0M265 35h0M225 45h0M265 45h0M225 55h0M265 55h0M225 65h0M265 65h0M295 5h0M305 5h0M315 5h0M285 15h0M325 15h0M285 25h0M325 25h0M285 35h0M325 35h0M285 45h0M325 45h0M285 55h0M325 55h0M295 65h0M305 65h0M315 65h0"/><path class="hot" d="M15 5h0M25 5h0M35 5h0M5 15h0M45 15h0M5 25h0M5 35h0M5 45h0M5 55h0M45 55h0M15 65h0M25 65h0M35 65h0M75 5h0M85 5h0M95 5h0M65 15h0M105 15h0M65 25h0M105 25h0M65 35h0M75 35h0M85 35h0M95 35h0M105 35h0M65 45h0M105 45h0M65 55h0M105 55h0M65 65h0M105 65h0M135 5h0M145 5h0M155 5h0M165 5h0M125 15h0M125 25h0M135 35h0M145 35h0M155 35h0M165 45h0M165 55h0M125 65h0M135 65h0M145 65h0M155 65h0M185 5h0M195 5h0M205 5h0M195 15h0M195 25h0M195 35h0M195 45h0M195 55h0M185 65h0M195 65h0M205 65h0M225 5h0M265 5h0M225 15h0M235 15h0M265 15h0M225 25h0M245 25h0M265 25h0M225 35h0M255 35h0M265 35h0M225 45h0M265 45h0M225 55h0M265 55h0M225 65h0M265 65h0M295 5h0M305 5h0M315 5h0M285 15h0M325 15h0M285 25h0M325 25h0M285 35h0M325 35h0M285 45h0M325 45h0M285 55h0M325 55h0M295 65h0M305 65h0M315 65h0"/></svg></h1>
+  <ul class="letters">
+    <li>Slots, dice, coinflip</li>
+    <li>Baccarat, crash</li>
+    <li>@BOARD@</li>
+  </ul>
+  <div class="slab">
+    <div class="command">
+      <code id="play">curl -fsSL @URL@/play | sh</code>
+      <button type="button" id="copy" hidden>Copy command</button>
+    </div>
+    <p>Paste it into a terminal on macOS, Linux or WSL. You get 1,000 play chips, and there is nothing to install. You can <a href="/play">read the script</a> before you run it.</p>
+  </div>
+</header>
+<main class="wrap">
+  <section>
+    <h2>Five games, everyone against the house</h2>
+    <article class="game">
+      <pre aria-hidden="true">  1.39x
+  ━━●
+
+> guest-626945      25</pre>
+      <div><h3>Crash</h3><p>One round, shared by everyone at the table. The multiplier climbs until it crashes, up to 100x. Press space to get out first.</p><code>curl -fsSL @URL@/crash | sh</code></div>
+    </article>
+    <article class="game">
+      <pre aria-hidden="true">  ┌─────┬─────┬─────┐
+  │  ★  │  ●  │  7  │
+> │  ●  │  ◆  │  ■  │ &lt;
+  │  $  │  ■  │  ▲  │
+  └─────┴─────┴─────┘</pre>
+      <div><h3>Slots</h3><p>Three reels and one line. Three sevens pay 300x. A cherry on the first reel gives your bet back.</p><code>curl -fsSL @URL@/slots | sh</code></div>
+    </article>
+    <article class="game">
+      <pre aria-hidden="true">
+PLAYER  9♠   9♠     8
+BANKER  A♠   10♥    1
+
+PLAYER WINS</pre>
+      <div><h3>Baccarat</h3><p>Back the player for 2x, the banker for 1.95x or a tie for 9x. If the hands tie, player and banker bets come back.</p><code>curl -fsSL @URL@/baccarat | sh</code></div>
+    </article>
+    <article class="game">
+      <pre aria-hidden="true">  ┌───────┐  ┌───────┐
+  │ ●     │  │ ●   ● │
+  │       │  │   ●   │
+  │     ● │  │ ●   ● │
+  └───────┘  └───────┘</pre>
+      <div><h3>Dice</h3><p>Two dice. Under 7 or over 7 pays 2.3x. Exactly 7 pays 5.8x.</p><code>curl -fsSL @URL@/dice | sh</code></div>
+    </article>
+    <article class="game">
+      <pre aria-hidden="true">      ╭───────╮
+      │       │
+      │ HEADS │
+      │       │
+      ╰───────╯</pre>
+      <div><h3>Coinflip</h3><p>Heads or tails. Call it right for 1.96x.</p><code>curl -fsSL @URL@/coinflip | sh</code></div>
+    </article>
+  </section>
+@WINS@  <section>
+    <h2>You can check every result</h2>
+    <p>Every result also shows the start of a hash. It locks in the casino's secret number for your next bet. Once that bet is settled you can see the secret, confirm it was never changed and work out the result yourself.</p>
+    <p>Each result ends with a round number. Look it up with <code>curl @URL@/round/1</code>, using your own number.</p>
+  </section>
+</main>
+<footer><p class="wrap">Play chips only. They cannot be bought, sold or cashed out.</p></footer>
+<script>
+const button = document.getElementById("copy"), play = document.getElementById("play");
+button.hidden = false;
+button.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(play.textContent);
+    button.textContent = "Copied";
+  } catch {
+    getSelection().selectAllChildren(play);
+    button.textContent = "Selected, now copy";
+  }
+  setTimeout(() => { button.textContent = "Copy command"; }, 2500);
+});
+</script>
+</body>
+</html>
