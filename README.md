@@ -20,6 +20,14 @@ You start with 1,000 chips. Bets are 10 to 500. Below 10 chips, press `r` to go
 back to 1,000, once an hour. When you quit, you can save your login to
 `~/.config/curl-casino/token` and keep your chips.
 
+## Edit it in Docker
+
+    docker compose up -d
+
+Open http://localhost:7777. Saving a file rebuilds the server; refresh to see it.
+Errors are in `docker compose logs`. The help pages are text files in
+`server/src/pages`. `docker compose down` stops it and keeps its chips.
+
 ## Crash
 
 Everyone shares one round. The first bet starts a 10-second countdown, then the

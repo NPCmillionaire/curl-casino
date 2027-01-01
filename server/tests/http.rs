@@ -460,3 +460,26 @@ async fn watching_is_capped_per_player() {
     }
     panic!("a closed stream still counts");
 }
+
+#[tokio::test]
+async fn help_pages_are_text_for_curl_and_html_for_browsers() {
+    let c = casino().await;
+    let http = reqwest::Client::new();
+    for (path, words) in [("/how-to-play", "HOW TO PLAY"), ("/fair-play", "FAIR PLAY")] {
+        for (accept, kind) in [("*/*", "text/plain"), ("text/html,*/*", "text/html")] {
+            let page = http
+                .get(format!("{}{path}", c.url))
+                .header("accept", accept)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(page.status(), 200, "{path}");
+            let found = page.headers()["content-type"].to_str().unwrap().to_owned();
+            assert!(found.starts_with(kind), "{path} {found}");
+            let body = page.text().await.unwrap();
+            assert!(body.contains(words) && body.contains(&c.url), "{path}");
+            assert!(!body.contains("@URL@"), "{path}");
+            assert_eq!(body.contains("href=\"/how-to-play\""), kind == "text/html");
+        }
+    }
+}

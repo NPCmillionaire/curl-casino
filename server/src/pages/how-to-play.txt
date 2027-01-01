@@ -1,0 +1,52 @@
+
+  HOW TO PLAY
+
+  1. Open a terminal on macOS, Linux or WSL.
+  2. Paste this and press enter:
+
+       curl -fsSL @URL@/play | sh
+
+  3. Press a number to pick a game. You play with single keys.
+
+  You start with 1,000 play chips.
+
+  KEYS
+
+    + -      change your bet, from 10 to 500
+    space    spin, or make the same bet again
+    r        back to 1,000 chips, when you are below 10 (once an hour)
+    m        menu
+    q        quit, and save your login if you want to keep your chips
+
+  GAMES
+
+  What a win pays includes your bet: 2x on a bet of 25 gives you 50.
+
+  Slots        @URL@/slots
+    Three reels, one line. The best match pays.
+    7 7 7  300x     ★ ★ ★  25x      ● ● any  4x
+    $ $ $  150x     ▲ ▲ ▲  20x      ▲ ▲ any  2x
+    ◆ ◆ ◆  75x      ■ ■ ■  6x       ● first  1x
+    ● ● ●  25x
+
+  Coinflip     @URL@/coinflip
+    h heads, t tails. Pays 1.96x.
+
+  Dice         @URL@/dice
+    Two dice. u under 7 or o over 7 pays 2.3x. s exactly 7 pays 5.8x.
+
+  Baccarat     @URL@/baccarat
+    p player 2x, b banker 1.95x, t tie 9x.
+    On a tie, player and banker bets come back.
+
+  Crash        @URL@/crash
+    Everyone shares one round. Press b to bet. The first bet starts a
+    10-second countdown, then the multiplier climbs until it crashes.
+    Press space before that to take your bet times the multiplier.
+    Press a before you bet to cash out automatically, from 1.5x to 10x.
+    Leaving does not cancel a bet.
+
+  To go straight to a game, use its address in the command:
+
+    curl -fsSL @URL@/crash | sh
+

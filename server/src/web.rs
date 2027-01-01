@@ -21,6 +21,19 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("play.sh");
+/// Path, title and text. `@URL@` becomes the casino's address.
+const PAGES: [(&str, &str, &str); 2] = [
+    (
+        "/how-to-play",
+        "How to play - Curl Casino",
+        include_str!("pages/how-to-play.txt"),
+    ),
+    (
+        "/fair-play",
+        "Fair play - Curl Casino",
+        include_str!("pages/fair-play.txt"),
+    ),
+];
 const GUESTS_PER_HOUR: u32 = 10;
 const PLAYS_PER_MINUTE: u32 = 120;
 const WATCHES_PER_MINUTE: u32 = 30;
@@ -96,6 +109,18 @@ pub fn app(mut store: Store, config: Config) -> Result<Router, Error> {
         let script = SCRIPT.replace("@URL@", &config.url).replace("@GAME@", game);
         router = router.route(path, get(move || async move { text(script) }));
     }
+    for (path, title, page) in PAGES {
+        let words = page.replace("@URL@", &config.url);
+        let html = render::page(title, &words);
+        let answer = move |headers: HeaderMap| async move {
+            if wants_html(&headers) {
+                (no_store(), Html(html)).into_response()
+            } else {
+                text(words)
+            }
+        };
+        router = router.route(path, get(answer));
+    }
     let casino = Arc::new(Casino {
         store: Mutex::new(store),
         crash: Mutex::new(table),
@@ -147,14 +172,18 @@ pub fn valid_url(url: &str) -> bool {
     })
 }
 
+/// Browsers ask for HTML. curl does not.
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"))
+}
+
 async fn lobby(State(casino): Shared, headers: HeaderMap) -> Result<Response, Refusal> {
     let url = casino.config.url.clone();
     let lobby = with_store(&casino, |store| store.lobby(now())).await?;
-    let browser = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("text/html"));
-    Ok(if browser {
+    Ok(if wants_html(&headers) {
         (no_store(), Html(render::lobby_html(&lobby, &url))).into_response()
     } else {
         text(render::lobby_text(&lobby, &url))

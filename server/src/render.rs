@@ -335,6 +335,7 @@ pub fn lobby_text(lobby: &Lobby, url: &str) -> String {
 
   Play     curl -fsSL {url}/play | sh
   Games    slots coinflip dice baccarat crash
+  Help     curl {url}/how-to-play
 
 "
     );
@@ -366,36 +367,34 @@ pub fn lobby_text(lobby: &Lobby, url: &str) -> String {
     text
 }
 
-/// The page for browsers.
 pub fn lobby_html(lobby: &Lobby, url: &str) -> String {
-    let board = match lobby.active.len() {
-        0 => "Tables are open".to_string(),
-        n => format!("{n} playing now"),
-    };
-    let mut wins = String::new();
-    if !lobby.big_wins.is_empty() {
-        wins.push_str("  <section>\n    <h2>Big wins</h2>\n    <ul class=\"wins\">\n");
-        for win in &lobby.big_wins {
-            wins.push_str(&format!(
-                "      <li>{} won <b>{}</b> on {}, {} the bet</li>\n",
-                escape(&win.player),
-                commas(win.payout),
-                escape(&win.game),
-                times(win.hundredths)
-            ));
-        }
-        wins.push_str("    </ul>\n  </section>\n");
-    }
-    include_str!("lobby.html")
-        .replace("@URL@", &escape(url))
-        .replace("@BOARD@", &board)
-        .replace("@WINS@", &wins)
+    let text = lobby_text(lobby, url) + "\n  Paste the Play line into a terminal.\n";
+    page("Curl Casino", &text)
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
+/// Plain text as a web page, with links to the others.
+pub fn page(title: &str, text: &str) -> String {
+    let text = text
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;")
+        .replace('>', "&gt;");
+    format!(
+        "<!doctype html>
+<html lang=\"en\">
+<meta charset=\"utf-8\">
+<meta name=\"viewport\" content=\"width=device-width\">
+<title>{title}</title>
+<style>
+body {{ background: #111; color: #ddd; margin: 2rem 1rem; }}
+pre {{ font: 1rem/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }}
+a {{ color: inherit; }}
+</style>
+<pre>
+  <a href=\"/\">home</a>   <a href=\"/how-to-play\">how to play</a>   <a href=\"/fair-play\">fair play</a>
+{text}</pre>
+</html>
+"
+    )
 }
 
 pub fn commas(n: u64) -> String {
@@ -430,7 +429,7 @@ mod tests {
         let (outcome, hundredths) = play.settle(&mut s);
         Round {
             id: 9_999_999,
-            player: "<i>guest-999999".into(),
+            player: "guest-999999".into(),
             play,
             outcome,
             hundredths,
@@ -614,7 +613,7 @@ mod tests {
         let lobby = Lobby {
             active: (0..12).map(|n| format!("<b>{n}")).collect(),
             big_wins: vec![BigWin {
-                player: "<i>guest-999999".into(),
+                player: "guest-999999".into(),
                 game: "slots".into(),
                 payout: 750,
                 hundredths: 7_500,
@@ -624,18 +623,7 @@ mod tests {
         assert!(text.contains("12 playing") && text.contains("and 2 more"));
         assert!(text.contains("guest-999999"));
         let html = lobby_html(&lobby, "http://x");
-        assert!(html.contains("&lt;i&gt;guest") && !html.contains("<i>guest"));
-        assert!(html.contains("12 playing now"));
-        assert!(html.contains("guest-999999") && html.contains("75x"));
-        assert!(html.contains("curl -fsSL http://x/play | sh"));
-        assert!(
-            !["@URL@", "@BOARD@", "@WINS@"]
-                .iter()
-                .any(|p| html.contains(p)),
-            "a placeholder was left in the page"
-        );
-        let html = lobby_html(&empty, "http://x");
-        assert!(html.contains("Tables are open") && !html.contains("Big wins"));
+        assert!(html.contains("&lt;b&gt;0") && !html.contains("<b>0"));
     }
 
     #[test]
