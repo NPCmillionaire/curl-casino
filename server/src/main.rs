@@ -1,10 +1,21 @@
+use server::crash::{Timing, GROWTH};
 use server::store::Store;
 use server::web::{app, valid_url, Config};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 fn setting(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.into())
+}
+
+/// A whole number of seconds from 1 to 3600, in milliseconds.
+fn seconds(name: &str, default: &str) -> Result<u64, String> {
+    let text = setting(name, default);
+    match text.parse::<u64>() {
+        Ok(secs @ 1..=3_600) => Ok(secs * 1_000),
+        _ => Err(format!("{name} must be 1 to 3600 seconds, not {text:?}")),
+    }
 }
 
 #[tokio::main]
@@ -22,6 +33,11 @@ async fn main() -> Result<(), String> {
             "CASINO_URL must be like https://casino.example.com, not {url:?}"
         ));
     }
+    let crash = Timing {
+        betting_ms: seconds("CASINO_CRASH_BETTING_SECS", "10")?,
+        pause_ms: seconds("CASINO_CRASH_PAUSE_SECS", "5")?,
+        growth: GROWTH,
+    };
     let store = Store::open(Path::new(&db)).map_err(|e| format!("cannot open {db}: {e:?}"))?;
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -31,15 +47,23 @@ async fn main() -> Result<(), String> {
         url,
         trust_proxy,
         frame_ms: 80,
+        crash,
     };
-    let service = app(store, config).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, service)
-        .with_graceful_shutdown(stop_signal())
-        .await
-        .map_err(|e| e.to_string())
+    let service = app(store, config)
+        .map_err(|e| format!("cannot open the crash table: {e:?}"))?
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let serve = axum::serve(listener, service).with_graceful_shutdown(stop_signal());
+    // Short animations finish, but crash streams would hold the server open.
+    tokio::select! {
+        result = serve => result.map_err(|e| e.to_string()),
+        _ = async {
+            stop_signal().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } => Ok(()),
+    }
 }
 
-/// Waits for Ctrl-C or SIGTERM. Animations under way are allowed to finish.
+/// Waits for Ctrl-C or SIGTERM.
 async fn stop_signal() {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate()).expect("cannot listen for SIGTERM");

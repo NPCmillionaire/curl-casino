@@ -1,5 +1,9 @@
 //! Turns settled rounds and the lobby into text for a terminal.
 
+mod crash;
+
+pub use crash::{crash_frame, crash_round_text};
+
 use crate::games::{Outcome, Play};
 use crate::store::{hex, Lobby, Round};
 use engine::baccarat::{self, Hand, Winner};
@@ -330,7 +334,7 @@ pub fn lobby_text(lobby: &Lobby, url: &str) -> String {
   play chips only, no real money
 
   Play     curl -fsSL {url}/play | sh
-  Games    slots  coinflip  dice  baccarat
+  Games    slots coinflip dice baccarat crash
 
 "
     );
@@ -398,7 +402,7 @@ pub fn commas(n: u64) -> String {
 }
 
 /// A multiplier without trailing zeros: 196 is `1.96x`, 400 is `4x`.
-fn times(hundredths: u32) -> String {
+pub fn times(hundredths: u32) -> String {
     format!("{}x", hundredths as f64 / 100.0)
 }
 
@@ -433,7 +437,7 @@ mod tests {
     }
 
     /// Removes `ESC [ ... letter` codes and carriage returns.
-    fn plain(text: &str) -> String {
+    pub(super) fn plain(text: &str) -> String {
         let mut out = String::new();
         let mut chars = text.chars();
         while let Some(c) = chars.next() {

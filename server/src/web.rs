@@ -1,12 +1,15 @@
 //! Routes, login and streaming.
 
+use crate::crash::{Table, Timing};
 use crate::games::Play;
 use crate::limit::{address_key, Limiter};
 use crate::render::{self, Style};
-use crate::store::{from_hex, hex, Account, BetRequest, Error, Store, MAX_BET, MIN_BET};
+use crate::store::{
+    from_hex, hex, Account, BetRequest, CrashBet, Error, Hash, Store, MAX_BET, MIN_BET,
+};
 use axum::body::{Body, Bytes};
-use axum::extract::rejection::FormRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Path, State};
+use axum::extract::rejection::{FormRejection, QueryRejection};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -14,12 +17,19 @@ use axum::Router;
 use serde::Deserialize;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("play.sh");
 const GUESTS_PER_HOUR: u32 = 10;
 const PLAYS_PER_MINUTE: u32 = 120;
+const WATCHES_PER_MINUTE: u32 = 30;
+const CRASH_TICK: Duration = Duration::from_millis(50);
+const WATCH_FRAME: Duration = Duration::from_millis(100);
+/// An unchanged frame is sent again this often, which also finds dead connections.
+const WATCH_REPEAT: Duration = Duration::from_secs(5);
+/// The script reconnects when its stream ends.
+const WATCH_LONGEST: Duration = Duration::from_secs(600);
 
 pub struct Config {
     /// The address players use. It goes into the script, so check it with
@@ -28,13 +38,26 @@ pub struct Config {
     /// Take the player's address from `X-Forwarded-For`.
     pub trust_proxy: bool,
     pub frame_ms: u64,
+    pub crash: Timing,
 }
 
 struct Casino {
+    /// Lock this before `crash` when taking both.
     store: Mutex<Store>,
+    crash: Mutex<Table>,
+    opened: Instant,
     guests: Mutex<Limiter>,
     plays: Mutex<Limiter>,
+    cash_outs: Mutex<Limiter>,
+    watches: Mutex<Limiter>,
     config: Config,
+}
+
+impl Casino {
+    /// Milliseconds since the server opened.
+    fn clock(&self) -> u64 {
+        self.opened.elapsed().as_millis() as u64
+    }
 }
 
 type Shared = State<Arc<Casino>>;
@@ -43,33 +66,66 @@ type Shared = State<Arc<Casino>>;
 struct Refusal(StatusCode, String);
 
 /// Serve this with `into_make_service_with_connect_info::<SocketAddr>()`.
-pub fn app(store: Store, config: Config) -> Router {
+/// Call it inside a Tokio runtime: it starts the task that runs crash.
+pub fn app(mut store: Store, config: Config) -> Result<Router, Error> {
+    let table = Table::new(&mut store, config.crash, now())?;
     let mut router = Router::new()
         .route("/", get(lobby))
         .route("/round/{id}", get(round))
         .route("/v1/guest", post(guest))
         .route("/v1/me", get(me))
         .route("/v1/refill", post(refill))
-        .route("/v1/play/{game}", post(play));
+        .route("/v1/play/{game}", post(play))
+        .route("/v1/crash/bet", post(crash_bet))
+        .route("/v1/crash/cashout", post(crash_cash_out))
+        .route("/v1/crash/watch", get(crash_watch))
+        .route("/crash/round/{id}", get(crash_round));
     for (path, game) in [
         ("/play", "menu"),
         ("/slots", "slots"),
         ("/coinflip", "coinflip"),
         ("/dice", "dice"),
         ("/baccarat", "baccarat"),
+        ("/crash", "crash"),
     ] {
         let script = SCRIPT.replace("@URL@", &config.url).replace("@GAME@", game);
         router = router.route(path, get(move || async move { text(script) }));
     }
-    router
+    let casino = Arc::new(Casino {
+        store: Mutex::new(store),
+        crash: Mutex::new(table),
+        opened: Instant::now(),
+        guests: Mutex::new(Limiter::new(GUESTS_PER_HOUR, 3_600)),
+        plays: Mutex::new(Limiter::new(PLAYS_PER_MINUTE, 60)),
+        cash_outs: Mutex::new(Limiter::new(PLAYS_PER_MINUTE, 60)),
+        watches: Mutex::new(Limiter::new(WATCHES_PER_MINUTE, 60)),
+        config,
+    });
+    tokio::spawn(run_crash(Arc::downgrade(&casino)));
+    Ok(router
         .fallback(|| async { not_found() })
         .layer(DefaultBodyLimit::max(1_024))
-        .with_state(Arc::new(Casino {
-            store: Mutex::new(store),
-            guests: Mutex::new(Limiter::new(GUESTS_PER_HOUR, 3_600)),
-            plays: Mutex::new(Limiter::new(PLAYS_PER_MINUTE, 60)),
-            config,
-        }))
+        .with_state(casino))
+}
+
+/// Keeps the crash round moving until the server is gone.
+async fn run_crash(casino: Weak<Casino>) {
+    loop {
+        tokio::time::sleep(CRASH_TICK).await;
+        let Some(casino) = casino.upgrade() else {
+            return;
+        };
+        if lock(&casino.crash).is_idle() {
+            continue;
+        }
+        let tick = with_table(&casino, |casino, store, table| {
+            table.tick(store, casino.clock(), now())
+        });
+        if tick.await.is_err() {
+            // Already logged. Nothing is paid twice, so try again shortly.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
 }
 
 /// Whether `url` is safe to put in a shell script: a scheme, host and port.
@@ -157,37 +213,16 @@ async fn play(
     if !Play::ALL.iter().any(|p| p.names().0 == game) {
         return Err(not_found());
     }
-    let Form(form) = form.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            Refusal(StatusCode::PAYLOAD_TOO_LARGE, "Request too large.".into())
-        }
-        _ => bad("Send id, bet, client_seed, style and pick."),
-    })?;
+    let Form(form) = form.map_err(|e| bad_form(e, "Send id, bet, client_seed, style and pick."))?;
     let play = Play::parse(&game, &form.pick).ok_or_else(|| bad("Unknown pick."))?;
     let bet = form.bet.parse().map_err(|_| Error::BadBet)?;
-    let client_seed =
-        from_hex(&form.client_seed).ok_or_else(|| bad("client_seed must be 64 hex characters."))?;
-    if form.id.len() != 32 || !form.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(bad("id must be 32 hex characters."));
-    }
-    let style = match form.style.as_str() {
-        "color" => Style::Color,
-        "mono" => Style::Mono,
-        "ascii" => Style::Ascii,
-        _ => return Err(bad("style must be color, mono or ascii.")),
-    };
+    let (request_id, client_seed) = bet_keys(&form.id, &form.client_seed)?;
+    let style = style(&form.style)?;
 
     let token = token(&headers);
-    let owner = token.clone();
-    let account = with_store(&casino, move |store| store.account(&owner)).await?;
-    if !lock(&casino.plays).allow(&account.id.to_string(), now()) {
-        return Err(Refusal(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Slow down. Try again in a minute.".into(),
-        ));
-    }
+    limited(&casino, &casino.plays, &token).await?;
     let request = BetRequest {
-        request_id: form.id.to_ascii_lowercase(),
+        request_id,
         bet,
         client_seed,
         play,
@@ -205,6 +240,171 @@ async fn play(
         Some((Ok::<_, Infallible>(Bytes::from(frame)), frames))
     });
     Ok(text(Body::from_stream(stream)))
+}
+
+#[derive(Deserialize)]
+struct CrashForm {
+    id: String,
+    bet: String,
+    client_seed: String,
+    /// Hundredths, or empty for none.
+    #[serde(default)]
+    auto: String,
+}
+
+async fn crash_bet(
+    State(casino): Shared,
+    headers: HeaderMap,
+    form: Result<Form<CrashForm>, FormRejection>,
+) -> Result<Response, Refusal> {
+    let Form(form) = form.map_err(|e| bad_form(e, "Send id, bet, client_seed and auto."))?;
+    let (request_id, client_seed) = bet_keys(&form.id, &form.client_seed)?;
+    let auto = match form.auto.as_str() {
+        "" => None,
+        auto => Some(auto.parse().map_err(|_| Error::BadAuto)?),
+    };
+    let request = CrashBet {
+        request_id,
+        bet: form.bet.parse().map_err(|_| Error::BadBet)?,
+        auto,
+        client_seed,
+    };
+    let token = token(&headers);
+    limited(&casino, &casino.plays, &token).await?;
+    let placed = with_table(&casino, move |casino, store, table| {
+        table.bet(store, &token, &request, casino.clock(), now())
+    })
+    .await?;
+    let bet = match placed.live {
+        true => format!("In for {}.", placed.bet),
+        false => "That bet is over.".into(),
+    };
+    let balance = render::commas(placed.balance);
+    Ok(text(format!("{bet} You have {balance} chips.\n")))
+}
+
+async fn crash_cash_out(State(casino): Shared, headers: HeaderMap) -> Result<Response, Refusal> {
+    // Taken first, so a busy server never costs a player their multiplier.
+    let arrived = casino.clock();
+    let token = token(&headers);
+    limited(&casino, &casino.cash_outs, &token).await?;
+    let out = with_table(&casino, move |_, store, table| {
+        table.cash_out(store, &token, arrived, now())
+    })
+    .await?;
+    Ok(text(format!(
+        "Out at {} for {}. You have {} chips.\n",
+        render::times(out.hundredths),
+        render::commas(out.payout),
+        render::commas(out.balance)
+    )))
+}
+
+#[derive(Deserialize)]
+struct WatchQuery {
+    style: String,
+}
+
+/// The round as one player sees it, redrawn whenever it changes.
+async fn crash_watch(
+    State(casino): Shared,
+    headers: HeaderMap,
+    query: Result<Query<WatchQuery>, QueryRejection>,
+) -> Result<Response, Refusal> {
+    let Query(query) = query.map_err(|_| bad(BAD_STYLE))?;
+    let style = style(&query.style)?;
+    let account = limited(&casino, &casino.watches, &token(&headers)).await?;
+    let opened = Instant::now();
+    let first = (String::new(), opened);
+    let stream = futures_util::stream::unfold(first, move |(shown, mut sent)| {
+        let casino = casino.clone();
+        async move {
+            while opened.elapsed() < WATCH_LONGEST {
+                let view = lock(&casino.crash).view(casino.clock(), Some(account.id));
+                let frame = render::crash_frame(&view, style);
+                if frame != shown || sent.elapsed() >= WATCH_REPEAT {
+                    sent = Instant::now();
+                    return Some((
+                        Ok::<_, Infallible>(Bytes::from(frame.clone())),
+                        (frame, sent),
+                    ));
+                }
+                tokio::time::sleep(WATCH_FRAME).await;
+            }
+            None
+        }
+    });
+    Ok(text(Body::from_stream(stream)))
+}
+
+async fn crash_round(State(casino): Shared, Path(id): Path<String>) -> Result<Response, Refusal> {
+    let Ok(id) = id.parse() else {
+        return Err(not_found());
+    };
+    let round = with_store(&casino, move |store| store.crash_round(id)).await?;
+    round
+        .map(|round| text(render::crash_round_text(&round)))
+        .ok_or_else(not_found)
+}
+
+/// Finds the player and counts this use against their limit.
+async fn limited(
+    casino: &Arc<Casino>,
+    limiter: &Mutex<Limiter>,
+    token: &str,
+) -> Result<Account, Refusal> {
+    let token = token.to_string();
+    let account = with_store(casino, move |store| store.account(&token)).await?;
+    if lock(limiter).allow(&account.id.to_string(), now()) {
+        Ok(account)
+    } else {
+        Err(Refusal(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Slow down. Try again in a minute.".into(),
+        ))
+    }
+}
+
+/// Checks a bet's request ID and the player's random value.
+fn bet_keys(id: &str, client_seed: &str) -> Result<(String, Hash), Refusal> {
+    let client_seed =
+        from_hex(client_seed).ok_or_else(|| bad("client_seed must be 64 hex characters."))?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("id must be 32 hex characters."));
+    }
+    Ok((id.to_ascii_lowercase(), client_seed))
+}
+
+const BAD_STYLE: &str = "style must be color, mono or ascii.";
+
+fn style(name: &str) -> Result<Style, Refusal> {
+    match name {
+        "color" => Ok(Style::Color),
+        "mono" => Ok(Style::Mono),
+        "ascii" => Ok(Style::Ascii),
+        _ => Err(bad(BAD_STYLE)),
+    }
+}
+
+fn bad_form(rejection: FormRejection, wanted: &str) -> Refusal {
+    match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => {
+            Refusal(StatusCode::PAYLOAD_TOO_LARGE, "Request too large.".into())
+        }
+        _ => bad(wanted),
+    }
+}
+
+/// Like [`with_store`], with the crash round too.
+async fn with_table<T: Send + 'static>(
+    casino: &Arc<Casino>,
+    call: impl FnOnce(&Casino, &mut Store, &mut Table) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Refusal> {
+    let shared = casino.clone();
+    with_store(casino, move |store| {
+        call(&shared, store, &mut lock(&shared.crash))
+    })
+    .await
 }
 
 /// Runs a database call off the async threads.

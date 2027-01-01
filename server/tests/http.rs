@@ -1,7 +1,9 @@
 //! The server over real HTTP, checked against its database file.
 
+use engine::fair::{outcome, sha256, Stream};
 use reqwest::{Client, Response};
-use server::store::{Store, START_CHIPS};
+use server::crash::Timing;
+use server::store::{from_hex, hex, Store, START_CHIPS};
 use server::web::{app, Config};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -23,8 +25,16 @@ async fn casino_with(trust_proxy: bool, frame_ms: u64) -> Casino {
         url: url.clone(),
         trust_proxy,
         frame_ms,
+        // A climb to 100x takes about a second.
+        crash: Timing {
+            betting_ms: 400,
+            pause_ms: 400,
+            growth: 0.0046,
+        },
     };
-    let service = app(store, config).into_make_service_with_connect_info::<SocketAddr>();
+    let service = app(store, config)
+        .unwrap()
+        .into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
     Casino {
         url,
@@ -71,6 +81,28 @@ impl Casino {
             .bearer_auth(token)
             .header("content-type", "application/x-www-form-urlencoded")
             .body(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn post(&self, path: &str, token: &str, body: String) -> (u16, String) {
+        let r = self
+            .http
+            .post(format!("{}{path}", self.url))
+            .bearer_auth(token)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    }
+
+    async fn get(&self, path: &str, token: &str) -> Response {
+        self.http
+            .get(format!("{}{path}", self.url))
+            .bearer_auth(token)
             .send()
             .await
             .unwrap()
@@ -256,6 +288,7 @@ async fn pages() {
         ("/coinflip", "coinflip"),
         ("/dice", "dice"),
         ("/baccarat", "baccarat"),
+        ("/crash", "crash"),
     ] {
         let script = get(path, "*/*").await.unwrap().text().await.unwrap();
         assert!(script.starts_with("# "), "{path}");
@@ -271,5 +304,139 @@ async fn pages() {
     assert!(round.text().await.unwrap().contains("server seed"));
     for path in ["/round/2", "/round/x", "/nothing"] {
         assert_eq!(get(path, "*/*").await.unwrap().status(), 404, "{path}");
+    }
+}
+
+fn crash_form(id: u32, bet: &str, auto: &str) -> String {
+    format!(
+        "id={id:032x}&bet={bet}&client_seed={}&auto={auto}",
+        format!("{id:02x}").repeat(32)
+    )
+}
+
+#[tokio::test]
+async fn crash_round_from_bet_to_proof() {
+    let c = casino().await;
+    let (a, b) = (c.guest().await, c.guest().await);
+    let mut watch = c.get("/v1/crash/watch?style=mono", &a).await;
+    assert_eq!(watch.status(), 200);
+
+    let (status, text) = c
+        .post("/v1/crash/bet", &a, crash_form(1, "100", "150"))
+        .await;
+    assert_eq!(
+        (status, text.as_str()),
+        (200, "In for 100. You have 900 chips.\n")
+    );
+    let (status, _) = c.post("/v1/crash/bet", &b, crash_form(2, "50", "")).await;
+    assert_eq!(status, 200);
+    let secret = c.get("/crash/round/1", "").await.text().await.unwrap();
+    assert!(
+        secret.contains("commitment") && !secret.contains("server seed"),
+        "{secret}"
+    );
+
+    let mut seen = String::new();
+    while !seen.contains("CRASHED") && !seen.contains("100x!") {
+        let chunk = watch
+            .chunk()
+            .await
+            .unwrap()
+            .expect("the stream ended early");
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(seen.contains("Bet to start a round") && seen.contains("Climbing in 1"));
+    assert!(seen.contains("> guest-"));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // Anyone can now recompute the round from its public page.
+    let page = c.get("/crash/round/1", "").await.text().await.unwrap();
+    let value = |name: &str| {
+        let line = page.lines().find_map(|l| l.strip_prefix(name));
+        line.unwrap_or_else(|| panic!("no {name} in {page}"))
+            .trim()
+            .to_string()
+    };
+    let server_seed = from_hex(&value("server seed")).unwrap();
+    assert_eq!(hex(&sha256(&[&server_seed])), value("commitment"));
+    let client_seed = sha256(&[&[1; 32], &[2; 32]]);
+    assert_eq!(hex(&client_seed), value("client seed"));
+    assert!(page.contains(&hex(&[1; 32])) && page.contains(&hex(&[2; 32])));
+    let point = engine::crash::point(&mut Stream::new(outcome(&server_seed, &client_seed, 1)));
+    assert_eq!(value("crashed at"), format!("{:.2}x", point as f64 / 100.0));
+    assert_eq!(c.balance(&a).await, if point >= 150 { 1_050 } else { 900 });
+    assert!(Store::open(&c.db).unwrap().ledger_matches().unwrap());
+
+    // The next round opens by itself.
+    while !seen.contains("round 2 ") {
+        let chunk = watch
+            .chunk()
+            .await
+            .unwrap()
+            .expect("the stream ended early");
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}
+
+#[tokio::test]
+async fn crash_cash_out_over_http() {
+    let c = casino().await;
+    let token = c.guest().await;
+    for n in 1.. {
+        let before = c.balance(&token).await;
+        let (status, _) = c
+            .post("/v1/crash/bet", &token, crash_form(n, "10", ""))
+            .await;
+        assert_eq!(status, 200);
+        let (status, text) = c.post("/v1/crash/cashout", &token, String::new()).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (409, "It hasn't started climbing yet.\n")
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(480)).await;
+        let (status, text) = c.post("/v1/crash/cashout", &token, String::new()).await;
+        if status == 200 {
+            let after = c.balance(&token).await;
+            assert!(after >= before && text.starts_with("Out at "), "{text}");
+            assert_eq!(
+                c.post("/v1/crash/cashout", &token, String::new()).await.1,
+                text
+            );
+            return;
+        }
+        assert_eq!((status, text.as_str()), (409, "Too late, it crashed.\n"));
+        while c.get(&format!("/crash/round/{}", n + 1), "").await.status() != 200 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn crash_errors() {
+    let c = casino().await;
+    let token = c.guest().await;
+    for (token, path, body, status) in [
+        ("x", "/v1/crash/bet", crash_form(1, "10", ""), 401),
+        ("x", "/v1/crash/cashout", String::new(), 401),
+        (&token, "/v1/crash/cashout", String::new(), 409),
+        (&token, "/v1/crash/bet", crash_form(1, "9", ""), 400),
+        (&token, "/v1/crash/bet", crash_form(1, "10", "100"), 400),
+        (&token, "/v1/crash/bet", crash_form(1, "10", "abc"), 400),
+        (&token, "/v1/crash/bet", "bet=10".into(), 400),
+        (&token, "/v1/crash/bet", crash_form(1, "10", ""), 200),
+        (&token, "/v1/crash/bet", crash_form(1, "10", ""), 200), // a retry
+        (&token, "/v1/crash/bet", crash_form(2, "10", ""), 409),
+    ] {
+        let (got, text) = c.post(path, token, body.clone()).await;
+        assert_eq!(got, status, "{path} {body} {text}");
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+    }
+    assert_eq!(c.balance(&token).await, 990);
+    assert_eq!(c.get("/v1/crash/watch?style=mono", "x").await.status(), 401);
+    for path in ["/v1/crash/watch", "/v1/crash/watch?style=neon"] {
+        assert_eq!(c.get(path, &token).await.status(), 400, "{path}");
+    }
+    for path in ["/crash/round/99", "/crash/round/x"] {
+        assert_eq!(c.get(path, "").await.status(), 404, "{path}");
     }
 }

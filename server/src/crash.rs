@@ -7,8 +7,8 @@ use engine::fair::Hash;
 #[cfg(test)]
 use engine::fair::Stream;
 
-/// The multiplier is `e^(GROWTH * ms)`.
-const GROWTH: f64 = 0.00006;
+/// The usual climb is `e^(GROWTH * ms)`: 2x after about 12 seconds.
+pub const GROWTH: f64 = 0.00006;
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -16,6 +16,8 @@ pub struct Timing {
     pub betting_ms: u64,
     /// From the crash to the next round.
     pub pause_ms: u64,
+    /// The climb is `e^(growth * ms)`.
+    pub growth: f64,
 }
 
 pub struct Table {
@@ -44,6 +46,7 @@ struct Flight {
     started: u64,
     ends: u64,
     point: u32,
+    growth: f64,
 }
 
 struct Seat {
@@ -92,35 +95,40 @@ pub struct SeatView {
 }
 
 /// The multiplier after `ms`, in hundredths, rounded down.
-pub fn multiplier(ms: u64) -> u32 {
-    let hundredths = 100.0 * (GROWTH * ms as f64).exp();
+fn multiplier(ms: u64, growth: f64) -> u32 {
+    let hundredths = 100.0 * (growth * ms as f64).exp();
     hundredths.min(MAX_HUNDREDTHS as f64) as u32
 }
 
 /// How long the climb to `point` lasts: until the multiplier would pass it,
 /// or reaches the top.
-fn end_ms(point: u32) -> u64 {
+fn end_ms(point: u32, growth: f64) -> u64 {
     if point <= INSTANT {
         return 0;
     }
     let target = (point + 1).min(MAX_HUNDREDTHS);
-    let mut ms = ((target as f64 / 100.0).ln() / GROWTH) as u64;
-    while multiplier(ms) >= target {
+    let mut ms = ((target as f64 / 100.0).ln() / growth) as u64;
+    while multiplier(ms, growth) >= target {
         ms -= 1;
     }
-    while multiplier(ms) < target {
+    while multiplier(ms, growth) < target {
         ms += 1;
     }
     ms
 }
 
 impl Flight {
+    /// The multiplier at `now`, whether or not the round has crashed.
+    fn multiplier(&self, now: u64) -> u32 {
+        multiplier(now.saturating_sub(self.started), self.growth)
+    }
+
     /// What an automatic cash-out or the top has earned a seat by `now`.
     fn earned(&self, seat: &Seat, now: u64) -> Option<u32> {
         if self.point <= INSTANT {
             return None;
         }
-        let reached = multiplier(now - self.started).min(self.point);
+        let reached = self.multiplier(now).min(self.point);
         match seat.saved.auto {
             Some(auto) if auto <= reached => Some(auto),
             _ if reached == MAX_HUNDREDTHS => Some(reached),
@@ -204,7 +212,7 @@ impl Table {
                 if let Some(earned) = f.earned(seat, arrived) {
                     earned
                 } else if arrived < f.ends {
-                    multiplier(arrived - f.started)
+                    f.multiplier(arrived)
                 } else {
                     return Err(Error::TooLate);
                 }
@@ -227,8 +235,9 @@ impl Table {
                 let point = store.start_crash(self.round)?;
                 self.phase = Phase::Running(Flight {
                     started: now,
-                    ends: now + end_ms(point),
+                    ends: now + end_ms(point, self.timing.growth),
                     point,
+                    growth: self.timing.growth,
                 });
             }
             Phase::Running(f) => {
@@ -258,7 +267,7 @@ impl Table {
                 ms_left: closes.saturating_sub(now),
             },
             Phase::Running(f) if now < f.ends => Stage::Running {
-                hundredths: multiplier(now.saturating_sub(f.started)),
+                hundredths: f.multiplier(now),
             },
             Phase::Running(f) => Stage::Over {
                 point: f.point,
@@ -297,7 +306,16 @@ mod tests {
     const TIMING: Timing = Timing {
         betting_ms: 1_000,
         pause_ms: 500,
+        growth: GROWTH,
     };
+
+    fn multiplier(ms: u64) -> u32 {
+        super::multiplier(ms, GROWTH)
+    }
+
+    fn end_ms(point: u32) -> u64 {
+        super::end_ms(point, GROWTH)
+    }
 
     struct World {
         store: Store,

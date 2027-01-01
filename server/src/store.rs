@@ -6,7 +6,8 @@ mod crash;
 pub use crash::{CrashBet, CrashRound, CrashSeat, Revealed};
 
 use crate::games::{Outcome, Play};
-use engine::fair::{self, Hash, Stream};
+pub use engine::fair::Hash;
+use engine::fair::{self, Stream};
 use engine::money;
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use std::path::Path;
