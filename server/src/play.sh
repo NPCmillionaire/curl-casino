@@ -136,7 +136,7 @@ open_game() {
     game=$1
     last=
     case $game in
-        slots) keys='[space] spin' last=spin ;;
+        slots | buffalo | fortune) keys='[space] spin' last=spin ;;
         coinflip) keys='[h]eads  [t]ails' ;;
         dice) keys='[u]nder 7  [s]even  [o]ver 7' ;;
         baccarat) keys='[p]layer  [b]anker  [t]ie' ;;
@@ -145,11 +145,16 @@ open_game() {
     printf '\033[H\033[2J' >&3
     printf 'CURL CASINO  %s  %s\n%s\n' "$game" "$name" "$keys" >&3
     case $game in
-        slots) printf '[+/-] bet  [r]efill\n' >&3 ;;
+        slots | buffalo | fortune) printf '[+/-] bet  [r]efill\n' >&3 ;;
         crash) printf '[+/-] bet  [a]uto cash-out  [r]efill\n' >&3 ;;
         *) printf '[space] again  [+/-] bet  [r]efill\n' >&3 ;;
     esac
     printf '[m]enu  [q]uit\n' >&3
+    case $game in
+        slots | buffalo | fortune)
+            printf '[1] classic  [2] buffalo  [3] fortune' >&3
+            ;;
+    esac
     if [ -z "$note" ] && fetch "$url/v1/me" && [ "$code" = 200 ]; then
         note="You have $(field balance) chips"
     fi
@@ -350,6 +355,13 @@ main() {
             menu:4) open_game baccarat ;;
             menu:5) open_game crash ;;
             menu:*) ;;
+            slots:[123] | buffalo:[123] | fortune:[123])
+                case $key in
+                    1) open_game slots ;;
+                    2) open_game buffalo ;;
+                    3) open_game fortune ;;
+                esac
+                ;;
             *:m) show_menu ;;
             *:r) refill ;;
             *:+ | *:=) change_bet + ;;

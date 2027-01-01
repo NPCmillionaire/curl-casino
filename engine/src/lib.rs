@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 
 pub mod baccarat;
+pub mod buffalo;
 pub mod coinflip;
 pub mod crash;
 pub mod dice;
 pub mod drawing;
 pub mod fair;
+pub mod fortune;
 pub mod money;
 pub mod slot1;
 pub mod slot2;

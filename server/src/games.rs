@@ -5,10 +5,13 @@ use engine::coinflip::{self, Side};
 use engine::dice;
 use engine::fair::Stream;
 use engine::slot1::{self, Spin};
+use engine::{buffalo, fortune};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Play {
     Slots,
+    Buffalo,
+    Fortune,
     Coinflip(Side),
     Dice(dice::Bet),
     Baccarat(baccarat::Bet),
@@ -17,14 +20,18 @@ pub enum Play {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Slots(Spin),
+    Buffalo(buffalo::Spin),
+    Fortune(fortune::Spin),
     Coinflip(Side),
     Dice([u8; 2]),
     Baccarat(Hand),
 }
 
 impl Play {
-    pub const ALL: [Play; 9] = [
+    pub const ALL: [Play; 11] = [
         Play::Slots,
+        Play::Buffalo,
+        Play::Fortune,
         Play::Coinflip(Side::Heads),
         Play::Coinflip(Side::Tails),
         Play::Dice(dice::Bet::Under),
@@ -39,6 +46,8 @@ impl Play {
     pub fn names(self) -> (&'static str, &'static str) {
         match self {
             Play::Slots => ("slots", ""),
+            Play::Buffalo => ("buffalo", ""),
+            Play::Fortune => ("fortune", ""),
             Play::Coinflip(Side::Heads) => ("coinflip", "heads"),
             Play::Coinflip(Side::Tails) => ("coinflip", "tails"),
             Play::Dice(dice::Bet::Under) => ("dice", "under"),
@@ -60,6 +69,14 @@ impl Play {
             Play::Slots => {
                 let spin = slot1::spin(s);
                 (Outcome::Slots(spin), spin.hundredths)
+            }
+            Play::Buffalo => {
+                let spin = buffalo::spin(s);
+                (Outcome::Buffalo(spin), spin.hundredths)
+            }
+            Play::Fortune => {
+                let spin = fortune::spin(s);
+                (Outcome::Fortune(spin), spin.hundredths)
             }
             Play::Coinflip(pick) => {
                 let side = coinflip::flip(s);

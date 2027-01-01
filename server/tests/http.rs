@@ -281,6 +281,8 @@ async fn pages() {
     for (path, game) in [
         ("/play", "menu"),
         ("/slots", "slots"),
+        ("/buffalo", "buffalo"),
+        ("/fortune", "fortune"),
         ("/coinflip", "coinflip"),
         ("/dice", "dice"),
         ("/baccarat", "baccarat"),

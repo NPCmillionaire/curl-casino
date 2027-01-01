@@ -4,7 +4,7 @@
 use engine::baccarat::{self, Winner};
 use engine::coinflip::{self, Side};
 use engine::fair::{outcome, Hash, Stream};
-use engine::{crash, dice, slot1, slot2};
+use engine::{buffalo, crash, dice, fortune, slot1, slot2};
 use std::fmt::Write;
 
 type Game = (&'static str, fn(&mut Stream) -> String);
@@ -53,16 +53,32 @@ fn dice_line(s: &mut Stream) -> String {
     format!("dice={}", join(dice::roll(s)))
 }
 
+fn buffalo_line(s: &mut Stream) -> String {
+    let spin = buffalo::spin(s);
+    format!("stops={} pays={}", join(spin.stops), spin.hundredths)
+}
+
+fn fortune_line(s: &mut Stream) -> String {
+    let spin = fortune::spin(s);
+    let (stops, multiplier) = (join(spin.stops), spin.multiplier());
+    format!(
+        "stops={stops} multiplier={multiplier} pays={}",
+        spin.hundredths
+    )
+}
+
 #[test]
 fn golden_vectors() {
     let seed: Hash = std::array::from_fn(|i| i as u8);
-    let games: [Game; 6] = [
+    let games: [Game; 8] = [
         ("slot1", slot1_line),
         ("slot2", slot2_line),
         ("baccarat", baccarat_line),
         ("coinflip", coinflip_line),
         ("dice", dice_line),
         ("crash", |s| format!("point={}", crash::point(s))),
+        ("buffalo", buffalo_line),
+        ("fortune", fortune_line),
     ];
     let mut actual = String::new();
     for (game, line) in games {

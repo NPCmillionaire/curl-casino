@@ -1,12 +1,18 @@
 //! The shared crash round as text.
 
+use super::canvas::Canvas;
 use super::{commas, times, Style, BOLD_GREEN, DIM, GREEN, RED, YELLOW};
 use crate::crash::{SeatView, Stage, View};
 use crate::store::{hex, CrashRound};
 use engine::crash::MAX_HUNDREDTHS;
 use engine::money;
 
-const TRACK: f64 = 34.0;
+/// Columns the climb can take up.
+const CHART: usize = 36;
+/// How long a finished climb stands, and then how long it takes to fall. Both
+/// are counted from the end of the pause, which is when the stage is over.
+const FALLS_AT: f64 = 4_200.0;
+const FLAT_AT: f64 = 3_000.0;
 const SEATS: usize = 4;
 
 /// Eight lines drawn from row 6 of the script's screen. Each frame says where
@@ -30,21 +36,23 @@ pub fn crash_frame(view: &View, style: Style) -> String {
         Stage::Over { .. } => (format!("CRASHED at {}", exact(reached)), RED),
     };
     let over = matches!(view.stage, Stage::Over { .. });
-    let length = (reached as f64 / 100.0).ln() / 100f64.ln() * TRACK;
-    let track = format!(
-        "{}{}",
-        style.pick("━", "=").repeat(length as usize),
-        style.pick("●", "*")
-    );
-    let track = match view.stage {
-        Stage::Running { .. } | Stage::Over { .. } => style.paint(&track, code),
-        _ => "".into(),
-    };
-    let mut lines = vec![
-        format!("  {}", style.paint(&headline, code)),
-        format!("  {track}"),
-        "".into(),
-    ];
+    let mut art = Canvas::<3>::new();
+    match view.stage {
+        Stage::Open => {}
+        Stage::Betting { ms_left } => countdown(&mut art, ms_left, style),
+        Stage::Running { .. } => climb(&mut art, reached, 1.0, heat(reached), style),
+        Stage::Over { point, ms_left } if point == MAX_HUNDREDTHS => {
+            climb(&mut art, reached, 1.0, BOLD_GREEN, style);
+            art.sparkle(ms_left as usize / 200, 30, style);
+        }
+        Stage::Over { ms_left, .. } => {
+            let standing = (ms_left as f64 - FLAT_AT) / (FALLS_AT - FLAT_AT);
+            climb(&mut art, reached, standing.clamp(0.0, 1.0), RED, style);
+        }
+    }
+    // On top of the chart, which is lowest on this side.
+    art.put(2, 0, &format!("{headline} "), code);
+    let mut lines = art.lines(style);
 
     let shown = match view.seats.len() {
         n if n > SEATS => SEATS - 1,
@@ -64,6 +72,48 @@ pub fn crash_frame(view: &View, style: Style) -> String {
 
     let body: String = lines.iter().map(|l| format!("{l}\x1b[K\n")).collect();
     format!("\x1b[6;1H{body}")
+}
+
+/// A bar that empties as the seconds run out.
+fn countdown(art: &mut Canvas<3>, ms_left: u64, style: Style) {
+    let full = (ms_left as usize * CHART / 10_000).min(CHART);
+    let (on, off) = style.pick(("█", "░"), ("#", "."));
+    art.put(2, 1, &off.repeat(CHART), DIM);
+    art.put(2, 1, &on.repeat(full), YELLOW);
+}
+
+/// Hotter colors as it gets higher.
+fn heat(hundredths: u32) -> &'static str {
+    match hundredths {
+        0..200 => GREEN,
+        200..500 => YELLOW,
+        500..1_000 => "1;33",
+        _ => "1;35",
+    }
+}
+
+/// The climb so far as a filled curve, three rows high. It reaches the right
+/// edge at 2x and is squeezed to fit after that. `standing` is 1 for its full
+/// height and 0 once it has fallen.
+fn climb(art: &mut Canvas<3>, hundredths: u32, standing: f64, code: &'static str, style: Style) {
+    let top = hundredths as f64 / 100.0;
+    let width = (CHART as f64 * (top.ln() / 2f64.ln()).min(1.0)) as usize;
+    let tallest = (top - 1.0).max(1.0);
+    for column in 0..width {
+        let along = (column + 1) as f64 / width as f64;
+        let share = (top.powf(along) - 1.0) / tallest;
+        let eighths = ((share * 24.0 * standing).round() as usize).clamp(1, 24);
+        for row in 0..3 {
+            let filled = eighths.saturating_sub((2 - row) * 8).min(8);
+            if filled > 0 {
+                let block = style.pick(
+                    ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
+                    [".", ".", ".", ":", ":", ":", "#", "#"],
+                )[filled - 1];
+                art.put(2 + column as i32, row as i32, block, code);
+            }
+        }
+    }
 }
 
 fn seat_line(seat: &SeatView, over: bool, style: Style) -> String {
@@ -175,7 +225,8 @@ mod tests {
     fn headlines() {
         let first = |stage| {
             let text = plain(&crash_frame(&view(stage, vec![]), Style::Mono));
-            text.lines().next().unwrap().trim().to_string()
+            let line = text.lines().next().unwrap();
+            line.trim_matches(|c| " ▁▂▃▄▅▆▇█".contains(c)).to_string()
         };
         assert_eq!(first(Stage::Open), "Bet to start a round");
         assert_eq!(first(Stage::Betting { ms_left: 9_001 }), "Climbing in 10");
@@ -219,6 +270,36 @@ mod tests {
             Style::Mono,
         ));
         assert!(text.contains("lost") && !text.contains("auto"));
+    }
+
+    /// How many cells of the chart are filled, and how high it reaches.
+    fn chart(stage: Stage) -> (usize, usize) {
+        let text = plain(&crash_frame(&view(stage, vec![]), Style::Mono));
+        let filled = |line: &str| line.chars().filter(|c| "▁▂▃▄▅▆▇█".contains(*c)).count();
+        let rows: Vec<usize> = text.lines().take(3).map(filled).collect();
+        (rows.iter().sum(), rows.iter().filter(|n| **n > 0).count())
+    }
+
+    #[test]
+    fn the_chart_climbs_and_falls() {
+        let mut before = 0;
+        for hundredths in [100, 110, 130, 160, 200] {
+            let (cells, _) = chart(Stage::Running { hundredths });
+            assert!(hundredths == 100 || cells > before, "{hundredths}");
+            before = cells;
+        }
+        for hundredths in [200, 500, 2_000, 9_999] {
+            assert_eq!(chart(Stage::Running { hundredths }).1, 3, "{hundredths}");
+        }
+        let over = |ms_left| {
+            chart(Stage::Over {
+                point: 300,
+                ms_left,
+            })
+        };
+        assert_eq!(over(5_000).1, 3);
+        assert!(over(3_600).0 < over(5_000).0);
+        assert_eq!(over(2_000).1, 1);
     }
 
     #[test]
